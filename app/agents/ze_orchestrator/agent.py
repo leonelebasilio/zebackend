@@ -44,7 +44,7 @@ def _heuristic_intent(message: str, empresa_ids: list[str] | None = None) -> dic
     lower = (message or "").lower().strip()
     emp = (empresa_ids or [None])[0]
 
-    if re.search(r"\b(list(e|ar)?|mostra|exiba|quais|ver)\b.*\bpedidos?\b", lower) or (
+    if re.search(r"\b(list(e|ar)?|mostra|exiba|quais|ver|quantos?)\b.*\bpedidos?\b", lower) or (
         "pedido" in lower and "aberto" in lower
     ):
         status = "aberto" if "aberto" in lower else None
@@ -82,28 +82,56 @@ def _heuristic_intent(message: str, empresa_ids: list[str] | None = None) -> dic
     return None
 
 
+def _compact_tool_payload(name: str, data: Any) -> Any:
+    """Reduz payload para o modelo narrar sem despejar JSON bruto no usuário."""
+    if name == "listar_pedidos" and isinstance(data, list):
+        return {
+            "quantidade": len(data),
+            "pedidos": [
+                {
+                    "numero": p.get("numero"),
+                    "status": p.get("status"),
+                    "total": p.get("total"),
+                    "cliente": p.get("cliente_nome"),
+                    "comanda": p.get("comanda_numero"),
+                    "mesa": p.get("mesa_nome"),
+                    "itens_qtd": p.get("itens_qtd"),
+                    "atendente": p.get("atendente_nome"),
+                }
+                for p in data[:25]
+                if isinstance(p, dict)
+            ],
+        }
+    if isinstance(data, list):
+        return {"quantidade": len(data), "amostra": data[:15]}
+    return data
+
+
 def _summarize_tool(name: str, data: Any) -> str:
+    """Fallback local em linguagem natural (se a narração Gemini falhar)."""
     if name == "listar_pedidos":
         rows = data if isinstance(data, list) else []
         if not rows:
-            return "Não encontrei pedidos com esse filtro no escopo atual."
-        lines = [f"Encontrei {len(rows)} pedido(s):"]
-        for p in rows[:20]:
+            return "Não há pedidos com esse filtro no escopo atual."
+        lines = [f"Há **{len(rows)}** pedido(s) aberto(s) agora:"]
+        for p in rows[:12]:
             if not isinstance(p, dict):
                 continue
-            num = p.get("numero") or p.get("pedido_numero") or p.get("id")
-            st = p.get("status") or "?"
-            total = p.get("total") or p.get("valor_total") or p.get("valor")
-            cliente = p.get("cliente_nome") or p.get("cliente") or ""
-            lines.append(f"• #{num} — {st}" + (f" — R$ {total}" if total is not None else "") + (f" — {cliente}" if cliente else ""))
-        if len(rows) > 20:
-            lines.append(f"… e mais {len(rows) - 20}.")
+            num = p.get("numero") or "?"
+            total = p.get("total")
+            cliente = p.get("cliente_nome") or "sem cliente"
+            comanda = p.get("comanda_numero")
+            extra = f", comanda {comanda}" if comanda else ""
+            valor = f" — R$ {total}" if total is not None else ""
+            lines.append(f"• Pedido #{num}{valor} — {cliente}{extra}")
+        if len(rows) > 12:
+            lines.append(f"… e mais {len(rows) - 12}.")
         return "\n".join(lines)
     if isinstance(data, list):
-        return f"Consultei {name}: {len(data)} registro(s)."
+        return f"Encontrei {len(data)} registro(s) em {name}."
     if isinstance(data, dict):
-        return f"Consultei {name} com sucesso."
-    return f"Consultei {name}."
+        return f"Consulta {name} concluída."
+    return f"Consulta {name} concluída."
 
 
 async def _call_gemini(
@@ -163,6 +191,67 @@ async def _call_gemini(
         return "", 0, 0, []
 
 
+async def _narrate_tool_results(
+    *,
+    system: str,
+    user_message: str,
+    tool_outputs: list[dict[str, Any]],
+    model_code: str,
+) -> tuple[str, int, int]:
+    """Segunda passagem: transforma resultado das tools em resposta para o usuário final."""
+    settings = get_settings()
+    if not settings.gemini_configured or not tool_outputs:
+        return "", 0, 0
+
+    compact = [
+        {"tool": t["tool"], "resultado": _compact_tool_payload(t["tool"], t.get("data"))}
+        for t in tool_outputs
+    ]
+    prompt = (
+        "O usuário perguntou:\n"
+        f"{user_message}\n\n"
+        "Você já consultou o sistema. Segue o resultado das tools (JSON compacto):\n"
+        f"{json.dumps(compact, ensure_ascii=False, default=str)}\n\n"
+        "Responda em português do Brasil, em linguagem natural, objetiva e amigável, "
+        "para o usuário final do balcão. "
+        "NÃO devolva JSON. NÃO invente dados. "
+        "Se for contagem, diga o número com clareza; se listar, use bullets curtos "
+        "(número do pedido, valor, cliente)."
+    )
+
+    try:
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=settings.gemini_api_key.strip())
+        config = types.GenerateContentConfig(
+            system_instruction=system
+            + "\nNeste turno você só narra resultados já obtidos. Sem chamar tools.",
+            temperature=0.3,
+        )
+
+        def _run():
+            return client.models.generate_content(
+                model=model_code or settings.agente_modelo,
+                contents=prompt,
+                config=config,
+            )
+
+        resp = await asyncio.wait_for(asyncio.to_thread(_run), timeout=25)
+        text = (getattr(resp, "text", None) or "").strip()
+        usage = getattr(resp, "usage_metadata", None)
+        inp = int(getattr(usage, "prompt_token_count", 0) or 0) if usage else 0
+        out = int(getattr(usage, "candidates_token_count", 0) or 0) if usage else 0
+        return text, inp, out
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Narração Gemini falhou: %s", exc)
+        return "", 0, 0
+
+
+def _chunk_tokens(text: str, size: int = 80) -> list[str]:
+    return [text[i : i + size] for i in range(0, len(text), size)] if text else []
+
+
 async def stream_chat_turn(
     *,
     message: str,
@@ -174,11 +263,11 @@ async def stream_chat_turn(
     session_id: str | None = None,
     domain: str = "vendas",
 ) -> AsyncIterator[dict[str, Any]]:
-    """Gera eventos SSE: token | tool_result | pending_action | done | error."""
+    """Gera eventos SSE: status | token | pending_action | done | error."""
     settings = get_settings()
     sid = session_id or str(uuid4())
     yield {"event": "session", "data": {"session_id": sid}}
-    yield {"event": "token", "data": {"text": "Pensando…\n"}}
+    yield {"event": "status", "data": {"text": "Pensando…"}}
 
     try:
         await before_model_callback(access_token)
@@ -205,7 +294,6 @@ async def stream_chat_turn(
     allowed_names = filter_tools_for_role(role, [t["name"] for t in VENDAS_TOOL_DEFS])
     tools = [t for t in VENDAS_TOOL_DEFS if t["name"] in allowed_names]
 
-    # Gemini primeiro (saudações, capacidades e intenção livre). Heurística só como fallback.
     fn_calls: list[dict] = []
     text = ""
     inp = 0
@@ -228,8 +316,6 @@ async def stream_chat_turn(
             again = _heuristic_intent(message, empresa_ids)
             if again and again["name"] in allowed_names:
                 fn_calls = [again]
-                if not text:
-                    text = "Certo, vou consultar isso para você.\n"
         if not fn_calls and not text:
             text = (
                 "Não consegui gerar resposta pelo modelo agora. "
@@ -239,22 +325,19 @@ async def stream_chat_turn(
         heuristic = _heuristic_intent(message, empresa_ids)
         if heuristic and heuristic["name"] in allowed_names:
             fn_calls = [heuristic]
-            text = "Certo, vou consultar isso para você.\n"
-            logger.info("chat heuristic(no-gemini)=%s msg=%r", heuristic["name"], message[:80])
         else:
             text = (
                 "O Gemini não está configurado no backend (GEMINI_API_KEY). "
-                "Configure a chave e reinicie o uvicorn para conversar livremente. "
-                "Enquanto isso, posso só atender comandos diretos como "
-                "“liste pedidos abertos”."
+                "Configure a chave e reinicie o uvicorn para conversar livremente."
             )
 
-    if text:
-        for i in range(0, len(text), 80):
-            yield {"event": "token", "data": {"text": text[i : i + 80]}}
+    # Resposta direta do modelo (sem tools) — já em linguagem natural
+    if text and not fn_calls:
+        for piece in _chunk_tokens(text):
+            yield {"event": "token", "data": {"text": piece}}
 
     pending_cards: list[dict[str, Any]] = []
-    tool_outputs: list[Any] = []
+    tool_outputs: list[dict[str, Any]] = []
 
     for call in fn_calls:
         name = call.get("name")
@@ -265,6 +348,9 @@ async def stream_chat_turn(
         args.setdefault("conta_id", tenant_id)
         if not args.get("empresa_ids"):
             args["empresa_ids"] = empresa_ids
+
+        yield {"event": "status", "data": {"text": f"Consultando {name}…"}}
+
         try:
             result = await run_vendas_tool(
                 tool_name=name,
@@ -279,21 +365,47 @@ async def stream_chat_turn(
             logger.exception("tool %s falhou", name)
             msg = str(getattr(exc, "detail", exc))
             yield {"event": "error", "data": {"message": f"Falha em {name}: {msg}"}}
-            yield {"event": "token", "data": {"text": f"\nNão consegui executar {name}: {msg}\n"}}
+            yield {"event": "token", "data": {"text": f"Não consegui executar {name}: {msg}\n"}}
             continue
 
         if result.pending_action:
             pending_cards.append(result.pending_action)
             yield {"event": "pending_action", "data": result.pending_action}
-            yield {"event": "token", "data": {"text": f"\n{result.message or 'Ação enviada para aprovação.'}\n"}}
+            yield {
+                "event": "token",
+                "data": {
+                    "text": f"{result.message or 'Ação enviada para a Central de Aprovações.'}\n"
+                },
+            }
         else:
             tool_outputs.append({"tool": name, "data": result.data})
-            summary = _summarize_tool(name, result.data)
+            # Evento interno (FE não deve renderizar JSON bruto)
             yield {
                 "event": "tool_result",
-                "data": {"tool": name, "ok": result.ok, "data": result.data, "message": summary},
+                "data": {
+                    "tool": name,
+                    "ok": result.ok,
+                    "summary": _summarize_tool(name, result.data),
+                    "count": len(result.data) if isinstance(result.data, list) else None,
+                },
             }
-            yield {"event": "token", "data": {"text": f"\n{summary}\n"}}
+
+    # Narração final em linguagem natural
+    if tool_outputs:
+        yield {"event": "status", "data": {"text": "Preparando resposta…"}}
+        narrated, n_in, n_out = await _narrate_tool_results(
+            system=bundle["system_prompt"],
+            user_message=message,
+            tool_outputs=tool_outputs,
+            model_code=model_code,
+        )
+        inp += n_in
+        out += n_out
+        final = narrated.strip() if narrated else "\n".join(
+            _summarize_tool(t["tool"], t.get("data")) for t in tool_outputs
+        )
+        for piece in _chunk_tokens(final):
+            yield {"event": "token", "data": {"text": piece}}
 
     if not text and not tool_outputs and not pending_cards:
         yield {"event": "token", "data": {"text": "Não consegui produzir uma resposta útil neste turno."}}
