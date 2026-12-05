@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 from uuid import uuid4
@@ -48,13 +49,15 @@ async def chat_stream(body: ChatStreamIn, ctx: UserContext = Depends(require_ten
         ):
             name = evt.get("event", "message")
             data: Any = evt.get("data", {})
+            # SSE: um evento por bloco; flush implícito a cada yield
             yield f"event: {name}\ndata: {json.dumps(data, default=str, ensure_ascii=False)}\n\n"
+            await asyncio.sleep(0)
 
     return StreamingResponse(
         event_gen(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },

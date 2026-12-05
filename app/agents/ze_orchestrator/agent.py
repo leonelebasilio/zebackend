@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -29,7 +30,6 @@ async def _load_business_rules(access_token: str, domain: str) -> str | None:
 
 
 def _parse_tool_calls_from_text(text: str) -> list[dict[str, Any]]:
-    """Extrai blocos ```tool_call ... ``` se o modelo seguir o formato combinado."""
     calls: list[dict[str, Any]] = []
     for match in re.finditer(r"```tool_call\s*(\{.*?\})\s*```", text, re.DOTALL):
         try:
@@ -39,14 +39,23 @@ def _parse_tool_calls_from_text(text: str) -> list[dict[str, Any]]:
     return calls
 
 
-def _heuristic_intent(message: str) -> dict[str, Any] | None:
-    """Fallback sem LLM: interpreta pedidos comuns do smoke E2E."""
-    lower = message.lower()
-    if any(k in lower for k in ("liste pedido", "listar pedido", "pedidos aberto", "pedidos abertos", "lista de pedido")):
+def _heuristic_intent(message: str, empresa_ids: list[str] | None = None) -> dict[str, Any] | None:
+    """Fallback determinístico (e preferencial) para intenções comuns sem LLM."""
+    lower = (message or "").lower().strip()
+    emp = (empresa_ids or [None])[0]
+
+    if re.search(r"\b(list(e|ar)?|mostra|exiba|quais|ver)\b.*\bpedidos?\b", lower) or (
+        "pedido" in lower and "aberto" in lower
+    ):
         status = "aberto" if "aberto" in lower else None
+        if "cancelad" in lower:
+            status = "cancelado"
+        if "conclu" in lower:
+            status = "concluido"
         return {"name": "listar_pedidos", "args": {"status": status, "limite": 30}}
+
     m = re.search(
-        r"cancel[ae]\s+(?:o\s+)?pedido\s+([0-9a-f-]{36})",
+        r"cancel[ae]\s+(?:o\s+)?pedido\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
         lower,
     )
     if m:
@@ -54,53 +63,87 @@ def _heuristic_intent(message: str) -> dict[str, Any] | None:
             "name": "cancelar_pedido",
             "args": {"pedido_id": m.group(1), "motivo": "Solicitado pelo chat do agente"},
         }
-    m2 = re.search(r"cancel[ae].*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", lower)
+    m2 = re.search(
+        r"cancel[ae].*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
+        lower,
+    )
     if m2 and "pedido" in lower:
         return {
             "name": "cancelar_pedido",
             "args": {"pedido_id": m2.group(1), "motivo": "Solicitado pelo chat do agente"},
         }
-    if "catálogo" in lower or "catalogo" in lower or "produto" in lower:
-        return None  # precisa empresa_id
+
+    if emp and re.search(r"\b(cat[aá]logo|produtos?|itens?)\b", lower):
+        return {"name": "buscar_catalogo", "args": {"empresa_id": emp, "texto": ""}}
+
+    if re.search(r"\b(clientes?)\b", lower):
+        return {"name": "listar_clientes", "args": {"texto": None}}
+
     return None
+
+
+def _summarize_tool(name: str, data: Any) -> str:
+    if name == "listar_pedidos":
+        rows = data if isinstance(data, list) else []
+        if not rows:
+            return "Não encontrei pedidos com esse filtro no escopo atual."
+        lines = [f"Encontrei {len(rows)} pedido(s):"]
+        for p in rows[:20]:
+            if not isinstance(p, dict):
+                continue
+            num = p.get("numero") or p.get("pedido_numero") or p.get("id")
+            st = p.get("status") or "?"
+            total = p.get("total") or p.get("valor_total") or p.get("valor")
+            cliente = p.get("cliente_nome") or p.get("cliente") or ""
+            lines.append(f"• #{num} — {st}" + (f" — R$ {total}" if total is not None else "") + (f" — {cliente}" if cliente else ""))
+        if len(rows) > 20:
+            lines.append(f"… e mais {len(rows) - 20}.")
+        return "\n".join(lines)
+    if isinstance(data, list):
+        return f"Consultei {name}: {len(data)} registro(s)."
+    if isinstance(data, dict):
+        return f"Consultei {name} com sucesso."
+    return f"Consultei {name}."
 
 
 async def _call_gemini(system: str, user_message: str, tools: list[dict]) -> tuple[str, int, int, list[dict]]:
     settings = get_settings()
-    if not settings.gemini_api_key or settings.gemini_api_key == "CHANGE_ME":
+    key = (settings.gemini_api_key or "").strip()
+    if not key or key.upper() in {"CHANGE_ME", "YOUR_KEY", "NONE", "NULL"}:
         return "", 0, 0, []
 
     try:
         from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=settings.gemini_api_key)
-        decls = []
-        for t in tools:
-            decls.append(
-                types.FunctionDeclaration(
-                    name=t["name"],
-                    description=t.get("description", ""),
-                    parameters=t.get("parameters") or {"type": "object", "properties": {}},
-                )
+        client = genai.Client(api_key=key)
+        decls = [
+            types.FunctionDeclaration(
+                name=t["name"],
+                description=t.get("description", ""),
+                parameters=t.get("parameters") or {"type": "object", "properties": {}},
             )
+            for t in tools
+        ]
         config = types.GenerateContentConfig(
             system_instruction=system,
             tools=[types.Tool(function_declarations=decls)] if decls else None,
             temperature=0.2,
         )
-        resp = client.models.generate_content(
-            model=settings.agente_modelo,
-            contents=user_message,
-            config=config,
-        )
+
+        def _run():
+            return client.models.generate_content(
+                model=settings.agente_modelo,
+                contents=user_message,
+                config=config,
+            )
+
+        resp = await asyncio.wait_for(asyncio.to_thread(_run), timeout=25)
         text = getattr(resp, "text", None) or ""
         fn_calls: list[dict] = []
-        candidates = getattr(resp, "candidates", None) or []
-        for cand in candidates:
+        for cand in getattr(resp, "candidates", None) or []:
             content = getattr(cand, "content", None)
-            parts = getattr(content, "parts", None) or []
-            for part in parts:
+            for part in getattr(content, "parts", None) or []:
                 fc = getattr(part, "function_call", None)
                 if fc:
                     fn_calls.append({"name": fc.name, "args": dict(fc.args or {})})
@@ -110,7 +153,7 @@ async def _call_gemini(system: str, user_message: str, tools: list[dict]) -> tup
         return text, inp, out, fn_calls
     except Exception as exc:  # noqa: BLE001
         logger.exception("Gemini falhou: %s", exc)
-        return f"(modelo indisponível: {exc})", 0, 0, []
+        return "", 0, 0, []
 
 
 async def stream_chat_turn(
@@ -128,70 +171,107 @@ async def stream_chat_turn(
     settings = get_settings()
     sid = session_id or str(uuid4())
     yield {"event": "session", "data": {"session_id": sid}}
+    yield {"event": "token", "data": {"text": "Pensando…\n"}}
 
     try:
         await before_model_callback(access_token)
     except Exception as exc:  # noqa: BLE001
         yield {"event": "error", "data": {"message": str(getattr(exc, "detail", exc))}}
+        yield {"event": "done", "data": {"session_id": sid, "pending_actions": [], "billing": None}}
         return
+
+    if not empresa_ids:
+        yield {
+            "event": "token",
+            "data": {
+                "text": (
+                    "Não há empresa no escopo atual. No topo do app, selecione a Padaria "
+                    "(CNPJ 87.598.798/7654-34) e tente de novo.\n"
+                )
+            },
+        }
 
     rules = await _load_business_rules(access_token, domain)
     bundle = build_vendas_agent_bundle(rules)
     allowed_names = filter_tools_for_role(role, [t["name"] for t in VENDAS_TOOL_DEFS])
     tools = [t for t in VENDAS_TOOL_DEFS if t["name"] in allowed_names]
 
-    text, inp, out, fn_calls = await _call_gemini(bundle["system_prompt"], message, tools)
-
-    if not fn_calls and text:
-        fn_calls = _parse_tool_calls_from_text(text)
-
-    if not fn_calls and (not text or "indisponível" in text):
-        heuristic = _heuristic_intent(message)
-        if heuristic and heuristic["name"] in allowed_names:
-            fn_calls = [heuristic]
-            if not text:
-                text = "Vou consultar isso para você."
+    # 1) Heurística primeiro (rápida e confiável sem Gemini)
+    fn_calls: list[dict] = []
+    text = ""
+    inp = 0
+    out = 0
+    heuristic = _heuristic_intent(message, empresa_ids)
+    if heuristic and heuristic["name"] in allowed_names:
+        fn_calls = [heuristic]
+        text = "Certo, vou consultar isso para você.\n"
+        logger.info("chat heuristic=%s msg=%r", heuristic["name"], message[:80])
+    else:
+        text, inp, out, fn_calls = await _call_gemini(bundle["system_prompt"], message, tools)
+        if not fn_calls and text:
+            fn_calls = _parse_tool_calls_from_text(text)
+        if not fn_calls:
+            again = _heuristic_intent(message, empresa_ids)
+            if again and again["name"] in allowed_names:
+                fn_calls = [again]
+                if not text:
+                    text = "Certo, vou consultar isso para você.\n"
+        if not fn_calls and not text:
+            text = (
+                "Ainda não entendi o pedido. Exemplos:\n"
+                "• liste pedidos abertos\n"
+                "• cancele o pedido <uuid>\n"
+                "• liste clientes\n"
+            )
 
     if text:
-        # stream em pedaços curtos
-        chunk = 48
-        for i in range(0, len(text), chunk):
-            yield {"event": "token", "data": {"text": text[i : i + chunk]}}
+        for i in range(0, len(text), 80):
+            yield {"event": "token", "data": {"text": text[i : i + 80]}}
 
     pending_cards: list[dict[str, Any]] = []
     tool_outputs: list[Any] = []
 
     for call in fn_calls:
         name = call.get("name")
-        args = call.get("args") or {}
+        args = dict(call.get("args") or {})
         if name not in allowed_names:
             yield {"event": "error", "data": {"message": f"Tool não permitida para o papel: {name}"}}
             continue
-        if "conta_id" not in args:
-            args = {**args, "conta_id": tenant_id}
-        result = await run_vendas_tool(
-            tool_name=name,
-            args=args,
-            access_token=access_token,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            empresa_ids=empresa_ids,
-            session_id=sid,
-        )
-        payload = result.model_dump()
+        args.setdefault("conta_id", tenant_id)
+        if not args.get("empresa_ids"):
+            args["empresa_ids"] = empresa_ids
+        try:
+            result = await run_vendas_tool(
+                tool_name=name,
+                args=args,
+                access_token=access_token,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                empresa_ids=empresa_ids,
+                session_id=sid,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("tool %s falhou", name)
+            msg = str(getattr(exc, "detail", exc))
+            yield {"event": "error", "data": {"message": f"Falha em {name}: {msg}"}}
+            yield {"event": "token", "data": {"text": f"\nNão consegui executar {name}: {msg}\n"}}
+            continue
+
         if result.pending_action:
             pending_cards.append(result.pending_action)
             yield {"event": "pending_action", "data": result.pending_action}
+            yield {"event": "token", "data": {"text": f"\n{result.message or 'Ação enviada para aprovação.'}\n"}}
         else:
             tool_outputs.append({"tool": name, "data": result.data})
-            yield {"event": "tool_result", "data": {"tool": name, "ok": result.ok, "data": result.data, "message": result.message}}
+            summary = _summarize_tool(name, result.data)
+            yield {
+                "event": "tool_result",
+                "data": {"tool": name, "ok": result.ok, "data": result.data, "message": summary},
+            }
+            yield {"event": "token", "data": {"text": f"\n{summary}\n"}}
 
-    # se só tool sem texto, resume
-    if not text and tool_outputs:
-        summary = f"Consultei {len(tool_outputs)} ferramenta(s)."
-        yield {"event": "token", "data": {"text": summary}}
-    if not text and pending_cards:
-        yield {"event": "token", "data": {"text": "Criei uma ação pendente de aprovação."}}
+    if not text and not tool_outputs and not pending_cards:
+        yield {"event": "token", "data": {"text": "Não consegui produzir uma resposta útil neste turno."}}
 
     billing = None
     try:
@@ -199,14 +279,13 @@ async def stream_chat_turn(
             access_token=access_token,
             session_id=sid,
             model_code=settings.agente_modelo,
-            input_tokens=inp or 50,
+            input_tokens=inp or 40,
             output_tokens=out or max(len(text) // 4, 20),
             agent_domain=domain,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("billing after: %s", exc)
         yield {"event": "error", "data": {"message": str(getattr(exc, "detail", exc))}}
-    _ = (tenant_id, user_id)
 
     yield {
         "event": "done",
@@ -214,5 +293,6 @@ async def stream_chat_turn(
             "session_id": sid,
             "pending_actions": pending_cards,
             "billing": billing,
+            "tools_run": [t["tool"] for t in tool_outputs],
         },
     }
