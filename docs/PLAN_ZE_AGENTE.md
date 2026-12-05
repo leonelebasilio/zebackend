@@ -41,13 +41,13 @@
 
 | Grupo | Rotas |
 | --- | --- |
-| Chat | `POST /chat/sessions`, `POST /chat/stream` (SSE) |
+| Chat | `POST/GET /chat/sessions`, `GET/DELETE .../messages`, `POST /chat/stream` (SSE + persistência) |
 | Aprovações | `GET /approvals`, `POST /approvals/{id}/approve\|reject` |
 | Billing | `GET /billing/balance`, `/models`, `/usage`, `POST /billing/grant` |
 | Knowledge | `GET /knowledge/docs`, `POST /upload`, `POST /search`, `GET\|PUT /config` |
 | Schedules | `GET/POST /schedules`, `DELETE /schedules/{id}`, `GET .../runs`, `POST /process-due` |
 | Attachments | `POST /attachments/upload` |
-| Voice | `GET /voice/status`, `POST /voice/tts`, `POST /voice/live/session` |
+| Voice | `GET /voice/status`, `POST /voice/transcribe`, `POST /voice/tts`, `POST /voice/live/session` |
 
 ## Etapas 4–6 (detalhe)
 
@@ -63,7 +63,8 @@
 ### Etapa 6 — Voz + módulos
 - Financeiro: tools de leitura (painel, fluxo, DRE, títulos)
 - Atendimento: contrato ativo, sem tools de fila ainda
-- Voz: contrato TTS/Live (`audio_url` null até Gemini Live)
+- Voz: STT Gemini (`/voice/transcribe`) + TTS Gemini ou fallback do navegador; modo push-to-talk no chat
+- Histórico: `agent_chat_messages` + listagem de sessões no FE
 
 ## Domínios
 

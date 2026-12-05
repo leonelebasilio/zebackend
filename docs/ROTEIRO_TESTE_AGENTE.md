@@ -15,6 +15,10 @@ Pré-requisitos: Vite (`:5173`), uvicorn (`:8000`), `.env` com `GEMINI_API_KEY` 
 4. `busque no catálogo pão` (ou item da Padaria) → nomes/preços em texto.
 5. `liste clientes` → resposta natural.
 6. Confirme que **não** aparece blob JSON na bolha.
+7. Recarregue a página: a conversa deve reaparecer na lista à esquerda.
+8. **Nova conversa** cria thread limpa; a anterior permanece no histórico.
+9. Hint de anexos visível sob o campo (imagens, PDF, TXT…).
+10. **Falar**: grave → texto transcrito. Com **Voz ligada**, a resposta é lida em áudio.
 
 ## 2. Chat — mutação HITL
 
