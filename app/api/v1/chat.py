@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from typing import Any
@@ -17,12 +18,16 @@ from app.core.supabase_client import SupabaseUserClient
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+MAX_AUDIO_B64 = 12_000_000
+
 
 class ChatStreamIn(BaseModel):
-    message: str = Field(min_length=1, max_length=8000)
+    message: str = Field(default="", max_length=8000)
     session_id: str | None = None
     domain: str = "vendas"
     empresa_ids: list[str] | None = None
+    audio_base64: str | None = None
+    audio_mime: str | None = None
 
 
 class SessionCreateIn(BaseModel):
@@ -133,17 +138,42 @@ async def chat_stream(body: ChatStreamIn, ctx: UserContext = Depends(require_ten
     empresas = body.empresa_ids or ctx.empresa_ids
     client = SupabaseUserClient(ctx.access_token)
 
+    audio_bytes: bytes | None = None
+    audio_mime = (body.audio_mime or "audio/webm").strip() or "audio/webm"
+    if body.audio_base64:
+        raw_b64 = body.audio_base64.strip()
+        if len(raw_b64) > MAX_AUDIO_B64:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Áudio muito grande")
+        try:
+            audio_bytes = base64.b64decode(raw_b64, validate=False)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "audio_base64 inválido") from exc
+        if len(audio_bytes) < 200:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Áudio muito curto")
+
+    message = (body.message or "").strip()
+    if not message and not audio_bytes:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Informe message ou áudio")
+    if not message and audio_bytes:
+        message = "(mensagem de voz)"
+
     async def event_gen():
         sess = await _ensure_session(client, body.session_id, body.domain)
         sid = str(sess["id"])
         yield f"event: session\ndata: {json.dumps({'session_id': sid}, ensure_ascii=False)}\n\n"
-        await _salvar_msg(client, sid, "user", body.message)
+        await _salvar_msg(
+            client,
+            sid,
+            "user",
+            message,
+            {"has_audio": bool(audio_bytes), "audio_mime": audio_mime} if audio_bytes else None,
+        )
 
         assistant_parts: list[str] = []
         pending_meta: list[dict[str, Any]] = []
 
         async for evt in stream_chat_turn(
-            message=body.message,
+            message=message,
             tenant_id=ctx.tenant_id or "",
             user_id=ctx.user_id,
             access_token=ctx.access_token,
@@ -151,6 +181,8 @@ async def chat_stream(body: ChatStreamIn, ctx: UserContext = Depends(require_ten
             empresa_ids=empresas,
             session_id=sid,
             domain=body.domain,
+            audio_bytes=audio_bytes,
+            audio_mime=audio_mime,
         ):
             name = evt.get("event", "message")
             data: Any = evt.get("data", {})

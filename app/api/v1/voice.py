@@ -205,12 +205,12 @@ async def open_live_session(
         "ok": True,
         "status": "push_to_talk",
         "message": (
-            "Interação por voz natural disponível em modo push-to-talk: "
-            "grave → transcreve → chat → lê a resposta."
+            "Push-to-talk: grave o áudio e envie direto ao modelo no chat "
+            "(sem STT prévio); a resposta pode ser lida em voz alta."
         ),
         "gemini_configured": settings.gemini_configured,
         "ws_url": None,
-        "mode": "push_to_talk",
+        "mode": "audio_to_model",
     }
 
 
@@ -220,7 +220,7 @@ async def voice_status(ctx: UserContext = Depends(require_tenant)) -> dict[str, 
     settings = get_settings()
     return {
         "tts": "ready_or_browser_fallback",
-        "stt": "gemini_transcribe",
-        "live": "push_to_talk",
+        "stt": "optional_legacy_transcribe",
+        "live": "audio_to_model",
         "gemini_configured": settings.gemini_configured,
     }

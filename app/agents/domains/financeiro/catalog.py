@@ -121,8 +121,24 @@ FINANCEIRO_CATALOG: list[dict[str, Any]] = [
         "name": "salvar_config_financeiro",
         "kind": "hitl",
         "description": "Altera configuração financeira (aprovação).",
-        "parameters": {"type": "object", "properties": {"empresa_id": {"type": "string"}}, "required": ["empresa_id"]},
-        "payload": lambda a: {k if k.startswith("p_") else f"p_{k}": v for k, v in a.items()},
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "empresa_id": {"type": "string"},
+                "debito_dias": {"type": "integer"},
+                "credito_dias_parcela": {"type": "integer"},
+                "taxa_debito_percent": {"type": "number"},
+                "taxa_credito_percent": {"type": "number"},
+            },
+            "required": ["empresa_id"],
+        },
+        "payload": lambda a: {
+            "p_empresa_id": a.get("empresa_id") or a.get("p_empresa_id"),
+            "p_debito_dias": a.get("debito_dias", a.get("p_debito_dias")),
+            "p_credito_dias_parcela": a.get("credito_dias_parcela", a.get("p_credito_dias_parcela")),
+            "p_taxa_debito_percent": a.get("taxa_debito_percent", a.get("p_taxa_debito_percent")),
+            "p_taxa_credito_percent": a.get("taxa_credito_percent", a.get("p_taxa_credito_percent")),
+        },
     },
     {
         "name": "salvar_conta_financeira",
@@ -138,7 +154,7 @@ FINANCEIRO_CATALOG: list[dict[str, Any]] = [
             "p_id": a.get("id"),
             "p_nome": a.get("nome"),
             "p_tipo": a.get("tipo"),
-            "p_saldo_inicial": a.get("saldo_inicial"),
+            "p_ativo": a.get("ativo", True),
         },
     },
     {
@@ -160,9 +176,11 @@ FINANCEIRO_CATALOG: list[dict[str, Any]] = [
         "payload": lambda a: {
             "p_empresa_id": a.get("empresa_id"),
             "p_id": a.get("id"),
+            "p_codigo": a.get("codigo"),
             "p_nome": a.get("nome"),
-            "p_tipo": a.get("tipo"),
-            "p_pai_id": a.get("pai_id"),
+            "p_natureza": a.get("natureza") or a.get("tipo"),
+            "p_ordem": a.get("ordem", 0),
+            "p_ativo": a.get("ativo", True),
         },
     },
     {
@@ -221,9 +239,10 @@ FINANCEIRO_CATALOG: list[dict[str, Any]] = [
         },
         "payload": lambda a: {
             "p_id": a.get("id"),
+            "p_conta_financeira_id": a.get("conta_financeira_id") or a.get("conta_id"),
             "p_valor": a.get("valor"),
-            "p_conta_id": a.get("conta_id"),
-            "p_data": a.get("data"),
+            "p_forma": a.get("forma") or "transferencia",
+            "p_liquidado_em": a.get("liquidado_em") or a.get("data"),
         },
     },
     {
@@ -253,6 +272,7 @@ FINANCEIRO_CATALOG: list[dict[str, Any]] = [
             "p_valor": a.get("valor"),
             "p_vencimento": a.get("vencimento"),
             "p_categoria_id": a.get("categoria_id"),
+            "p_fornecedor_nome": a.get("fornecedor_nome") or a.get("fornecedor"),
             "p_descricao": a.get("descricao"),
         },
     },
@@ -274,9 +294,10 @@ FINANCEIRO_CATALOG: list[dict[str, Any]] = [
         },
         "payload": lambda a: {
             "p_id": a.get("id"),
+            "p_conta_financeira_id": a.get("conta_financeira_id") or a.get("conta_id"),
             "p_valor": a.get("valor"),
-            "p_conta_id": a.get("conta_id"),
-            "p_data": a.get("data"),
+            "p_forma": a.get("forma") or "transferencia",
+            "p_liquidado_em": a.get("liquidado_em") or a.get("data"),
         },
     },
     {

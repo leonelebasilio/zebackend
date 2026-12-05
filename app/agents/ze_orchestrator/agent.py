@@ -170,6 +170,8 @@ async def _call_gemini(
     tools: list[dict],
     *,
     model_code: str | None = None,
+    audio_bytes: bytes | None = None,
+    audio_mime: str | None = None,
 ) -> tuple[str, int, int, list[dict]]:
     settings = get_settings()
     if not settings.gemini_configured:
@@ -196,14 +198,32 @@ async def _call_gemini(
             temperature=0.2,
         )
 
+        if audio_bytes:
+            hint = (user_message or "").strip() or (
+                "Ouça o áudio do usuário em português do Brasil. "
+                "Entenda o pedido e use as tools necessárias. "
+                "Não peça para o usuário digitar de novo o que já foi falado."
+            )
+            contents: Any = types.Content(
+                role="user",
+                parts=[
+                    types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime or "audio/webm"),
+                    types.Part.from_text(text=hint),
+                ],
+            )
+            timeout_s = 55
+        else:
+            contents = user_message
+            timeout_s = 25
+
         def _run():
             return client.models.generate_content(
                 model=model,
-                contents=user_message,
+                contents=contents,
                 config=config,
             )
 
-        resp = await asyncio.wait_for(asyncio.to_thread(_run), timeout=25)
+        resp = await asyncio.wait_for(asyncio.to_thread(_run), timeout=timeout_s)
         text = getattr(resp, "text", None) or ""
         fn_calls: list[dict] = []
         for cand in getattr(resp, "candidates", None) or []:
@@ -292,12 +312,14 @@ async def stream_chat_turn(
     empresa_ids: list[str],
     session_id: str | None = None,
     domain: str = "vendas",
+    audio_bytes: bytes | None = None,
+    audio_mime: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Gera eventos SSE: status | token | pending_action | done | error."""
     settings = get_settings()
     sid = session_id or str(uuid4())
     yield {"event": "session", "data": {"session_id": sid}}
-    yield {"event": "status", "data": {"text": "Pensando…"}}
+    yield {"event": "status", "data": {"text": "Ouvindo áudio…" if audio_bytes else "Pensando…"}}
 
     try:
         await before_model_callback(access_token)
@@ -351,18 +373,24 @@ async def stream_chat_turn(
 
     if settings.gemini_configured:
         text, inp, out, fn_calls = await _call_gemini(
-            bundle["system_prompt"], message, tools, model_code=model_code
+            bundle["system_prompt"],
+            message,
+            tools,
+            model_code=model_code,
+            audio_bytes=audio_bytes,
+            audio_mime=audio_mime,
         )
         logger.info(
-            "chat gemini model=%s text_len=%s tools=%s msg=%r",
+            "chat gemini model=%s text_len=%s tools=%s audio=%s msg=%r",
             model_code,
             len(text or ""),
             [c.get("name") for c in fn_calls],
+            bool(audio_bytes),
             message[:80],
         )
         if not fn_calls and text:
             fn_calls = _parse_tool_calls_from_text(text)
-        if not fn_calls:
+        if not fn_calls and not audio_bytes:
             again = _heuristic_intent(message, empresa_ids)
             if again and again["name"] in allowed_names:
                 fn_calls = [again]

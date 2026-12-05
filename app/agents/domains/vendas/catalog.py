@@ -8,13 +8,15 @@ PayloadBuilder = Callable[[dict[str, Any]], dict[str, Any]]
 
 
 def _p(args: dict[str, Any], **keys: str) -> dict[str, Any]:
-    """Mapeia chaves amigáveis → p_*. Valores já em p_* passam direto."""
+    """Mapeia chaves amigáveis → p_*. Sempre envia as chaves mapeadas (null ok) p/ PostgREST."""
     out: dict[str, Any] = {}
     for src, dest in keys.items():
-        if src in args and args[src] is not None:
+        if src in args:
             out[dest] = args[src]
-        elif dest in args and args[dest] is not None:
+        elif dest in args:
             out[dest] = args[dest]
+        else:
+            out[dest] = None
     # preserva extras já no formato p_*
     for k, v in args.items():
         if k.startswith("p_") and k not in out:
