@@ -18,15 +18,15 @@ from app.core.supabase_client import SupabaseUserClient
 logger = logging.getLogger(__name__)
 
 
-async def _load_business_rules(access_token: str, domain: str) -> str | None:
+async def _load_agent_config(access_token: str, domain: str) -> dict[str, Any]:
     client = SupabaseUserClient(access_token)
     try:
         cfg = await client.rpc("agent_obter_config", {"p_domain": domain})
         if isinstance(cfg, dict):
-            return cfg.get("business_rules") or None
+            return cfg
     except Exception as exc:  # noqa: BLE001
         logger.warning("agent_configs: %s", exc)
-    return None
+    return {}
 
 
 def _parse_tool_calls_from_text(text: str) -> list[dict[str, Any]]:
@@ -106,11 +106,18 @@ def _summarize_tool(name: str, data: Any) -> str:
     return f"Consultei {name}."
 
 
-async def _call_gemini(system: str, user_message: str, tools: list[dict]) -> tuple[str, int, int, list[dict]]:
+async def _call_gemini(
+    system: str,
+    user_message: str,
+    tools: list[dict],
+    *,
+    model_code: str | None = None,
+) -> tuple[str, int, int, list[dict]]:
     settings = get_settings()
     key = (settings.gemini_api_key or "").strip()
     if not key or key.upper() in {"CHANGE_ME", "YOUR_KEY", "NONE", "NULL"}:
         return "", 0, 0, []
+    model = (model_code or settings.agente_modelo or "gemini-4-hydrogen").strip()
 
     try:
         from google import genai
@@ -133,7 +140,7 @@ async def _call_gemini(system: str, user_message: str, tools: list[dict]) -> tup
 
         def _run():
             return client.models.generate_content(
-                model=settings.agente_modelo,
+                model=model,
                 contents=user_message,
                 config=config,
             )
@@ -191,7 +198,9 @@ async def stream_chat_turn(
             },
         }
 
-    rules = await _load_business_rules(access_token, domain)
+    cfg = await _load_agent_config(access_token, domain)
+    rules = cfg.get("business_rules") or None
+    model_code = (cfg.get("model_code") or settings.agente_modelo or "gemini-4-hydrogen").strip()
     bundle = build_vendas_agent_bundle(rules)
     allowed_names = filter_tools_for_role(role, [t["name"] for t in VENDAS_TOOL_DEFS])
     tools = [t for t in VENDAS_TOOL_DEFS if t["name"] in allowed_names]
@@ -205,9 +214,11 @@ async def stream_chat_turn(
     if heuristic and heuristic["name"] in allowed_names:
         fn_calls = [heuristic]
         text = "Certo, vou consultar isso para você.\n"
-        logger.info("chat heuristic=%s msg=%r", heuristic["name"], message[:80])
+        logger.info("chat heuristic=%s model=%s msg=%r", heuristic["name"], model_code, message[:80])
     else:
-        text, inp, out, fn_calls = await _call_gemini(bundle["system_prompt"], message, tools)
+        text, inp, out, fn_calls = await _call_gemini(
+            bundle["system_prompt"], message, tools, model_code=model_code
+        )
         if not fn_calls and text:
             fn_calls = _parse_tool_calls_from_text(text)
         if not fn_calls:
@@ -278,7 +289,7 @@ async def stream_chat_turn(
         billing = await after_model_callback(
             access_token=access_token,
             session_id=sid,
-            model_code=settings.agente_modelo,
+            model_code=model_code,
             input_tokens=inp or 40,
             output_tokens=out or max(len(text) // 4, 20),
             agent_domain=domain,

@@ -16,7 +16,8 @@ class Settings(BaseSettings):
     supabase_jwt_secret: str = ""
 
     gemini_api_key: str = ""
-    agente_modelo: str = "gemini-2.0-flash"
+    # Padrão custo-benefício para agentes (lista Gemini 4).
+    agente_modelo: str = "gemini-4-hydrogen"
     credit_margin: float = 1.5
     default_turn_credits: int = 1
 

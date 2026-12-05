@@ -60,3 +60,9 @@
 
 - **vendas** (ativo): tools de leitura imediata + mutações HITL espelhando `src/api/vendas.ts`
 - **financeiro / atendimento**: bundles stub prontos para ativação
+
+## Modelos (padrão)
+
+- **Default custo-benefício:** `gemini-4-hydrogen` (Gemini 4 Hydrogen) — recomendado para agentes.
+- Alternativas de chat selecionáveis: `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`.
+- Catálogo também inclui embedding, decision, live/transcribe, imagem/vídeo/música (não selecionáveis no chat; etapas 2/5/6).
