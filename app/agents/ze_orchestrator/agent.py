@@ -39,6 +39,34 @@ def _parse_tool_calls_from_text(text: str) -> list[dict[str, Any]]:
     return calls
 
 
+def _is_help_or_greeting(message: str) -> bool:
+    lower = (message or "").lower().strip()
+    if not lower:
+        return False
+    if re.search(r"\b(ol[aá]|oi|boa\s+(noite|tarde|dia)|eai|hey|hello)\b", lower):
+        return True
+    if re.search(
+        r"(o\s+que\s+(voc[eê]|vc)\s+(faz|consegue)|quais?\s+(fun[cç][oõ]es|coisas)|como\s+(voc[eê]|vc)\s+pode|me\s+ajuda|ajuda|help|capacidades)",
+        lower,
+    ):
+        return True
+    return False
+
+
+def _help_text() -> str:
+    return (
+        "Olá! Sou o Zé, assistente de vendas desta conta.\n\n"
+        "Posso ajudar com:\n"
+        "• Listar / buscar pedidos (ex.: “liste pedidos abertos”)\n"
+        "• Detalhar um pedido\n"
+        "• Listar clientes e catálogo\n"
+        "• Pedir cancelamento, desconto ou conclusão (vai para a Central de Aprovações)\n\n"
+        "Mutações críticas nunca executam sozinhas: criam uma ação pendente para um humano aprovar.\n"
+        "Sem a chave Gemini no backend, eu ainda atendo esses comandos diretos; "
+        "com a chave, passo a entender perguntas em linguagem mais livre.\n"
+    )
+
+
 def _heuristic_intent(message: str, empresa_ids: list[str] | None = None) -> dict[str, Any] | None:
     """Fallback determinístico (e preferencial) para intenções comuns sem LLM."""
     lower = (message or "").lower().strip()
@@ -210,30 +238,29 @@ async def stream_chat_turn(
     text = ""
     inp = 0
     out = 0
-    heuristic = _heuristic_intent(message, empresa_ids)
-    if heuristic and heuristic["name"] in allowed_names:
-        fn_calls = [heuristic]
-        text = "Certo, vou consultar isso para você.\n"
-        logger.info("chat heuristic=%s model=%s msg=%r", heuristic["name"], model_code, message[:80])
+    if _is_help_or_greeting(message) and not _heuristic_intent(message, empresa_ids):
+        text = _help_text()
+        logger.info("chat help/greeting model=%s", model_code)
     else:
-        text, inp, out, fn_calls = await _call_gemini(
-            bundle["system_prompt"], message, tools, model_code=model_code
-        )
-        if not fn_calls and text:
-            fn_calls = _parse_tool_calls_from_text(text)
-        if not fn_calls:
-            again = _heuristic_intent(message, empresa_ids)
-            if again and again["name"] in allowed_names:
-                fn_calls = [again]
-                if not text:
-                    text = "Certo, vou consultar isso para você.\n"
-        if not fn_calls and not text:
-            text = (
-                "Ainda não entendi o pedido. Exemplos:\n"
-                "• liste pedidos abertos\n"
-                "• cancele o pedido <uuid>\n"
-                "• liste clientes\n"
+        heuristic = _heuristic_intent(message, empresa_ids)
+        if heuristic and heuristic["name"] in allowed_names:
+            fn_calls = [heuristic]
+            text = "Certo, vou consultar isso para você.\n"
+            logger.info("chat heuristic=%s model=%s msg=%r", heuristic["name"], model_code, message[:80])
+        else:
+            text, inp, out, fn_calls = await _call_gemini(
+                bundle["system_prompt"], message, tools, model_code=model_code
             )
+            if not fn_calls and text:
+                fn_calls = _parse_tool_calls_from_text(text)
+            if not fn_calls:
+                again = _heuristic_intent(message, empresa_ids)
+                if again and again["name"] in allowed_names:
+                    fn_calls = [again]
+                    if not text:
+                        text = "Certo, vou consultar isso para você.\n"
+            if not fn_calls and not text:
+                text = _help_text()
 
     if text:
         for i in range(0, len(text), 80):
