@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,7 +16,11 @@ class Settings(BaseSettings):
     supabase_service_role_key: str = ""
     supabase_jwt_secret: str = ""
 
-    gemini_api_key: str = ""
+    # Aceita GEMINI_API_KEY, GOOGLE_API_KEY ou GOOGLE_AI_API_KEY
+    gemini_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_AI_API_KEY"),
+    )
     # Padrão custo-benefício para agentes (lista Gemini 4).
     agente_modelo: str = "gemini-4-hydrogen"
     credit_margin: float = 1.5
@@ -25,7 +30,16 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         return self.app_env.lower() == "production"
 
+    @property
+    def gemini_configured(self) -> bool:
+        key = (self.gemini_api_key or "").strip()
+        return bool(key) and key.upper() not in {"CHANGE_ME", "YOUR_KEY", "NONE", "NULL"}
+
 
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def clear_settings_cache() -> None:
+    get_settings.cache_clear()

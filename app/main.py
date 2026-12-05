@@ -6,15 +6,17 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1 import api_router
-from app.core.config import get_settings
+from app.core.config import clear_settings_cache, get_settings
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    clear_settings_cache()
     yield
 
 
 def create_app() -> FastAPI:
+    clear_settings_cache()
     settings = get_settings()
     app = FastAPI(
         title="Zé Agente Backend",
@@ -32,7 +34,13 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     async def health():
-        return {"ok": True, "env": settings.app_env}
+        s = get_settings()
+        return {
+            "ok": True,
+            "env": s.app_env,
+            "gemini_configured": s.gemini_configured,
+            "agente_modelo": s.agente_modelo,
+        }
 
     app.include_router(api_router, prefix=settings.api_prefix)
     return app

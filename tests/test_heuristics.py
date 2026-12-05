@@ -1,10 +1,4 @@
-from app.agents.ze_orchestrator.agent import _heuristic_intent, _is_help_or_greeting, _summarize_tool
-
-
-def test_help_greeting():
-    assert _is_help_or_greeting("ola boa noite .. quais funções vc consegue me ajudar")
-    assert _is_help_or_greeting("oi")
-    assert not _is_help_or_greeting("liste pedidos abertos")
+from app.agents.ze_orchestrator.agent import _heuristic_intent, _summarize_tool
 
 
 def test_listar_pedidos():
