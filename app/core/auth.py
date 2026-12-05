@@ -116,3 +116,16 @@ def require_tenant(ctx: UserContext = Depends(get_user_context)) -> UserContext:
     if not ctx.tenant_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Usuário sem conta/tenant")
     return ctx
+
+
+async def require_super_admin(ctx: UserContext = Depends(get_user_context)) -> UserContext:
+    """Perfil de plataforma (funcionários Zé). Independente de papel_conta."""
+    client = SupabaseUserClient(ctx.access_token)
+    try:
+        ok = await client.rpc("sou_super_admin")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("sou_super_admin falhou: %s", exc)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Sem permissão de Super Admin") from exc
+    if not ok:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Sem permissão de Super Admin")
+    return ctx

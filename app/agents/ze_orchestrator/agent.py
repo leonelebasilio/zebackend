@@ -129,6 +129,7 @@ def _compact_tool_payload(name: str, data: Any) -> Any:
             "quantidade": len(data),
             "pedidos": [
                 {
+                    "id": p.get("id"),
                     "numero": p.get("numero"),
                     "status": p.get("status"),
                     "total": p.get("total"),
@@ -142,13 +143,136 @@ def _compact_tool_payload(name: str, data: Any) -> Any:
                 if isinstance(p, dict)
             ],
         }
+    if name == "buscar_catalogo" and isinstance(data, list):
+        return {
+            "quantidade": len(data),
+            "itens": [
+                {
+                    "id": i.get("id"),
+                    "codigo": (
+                        i.get("codigo_interno")
+                        or i.get("codigo")
+                        or i.get("sku")
+                        or i.get("referencia")
+                        or i.get("codigo_barras")
+                    ),
+                    "nome": i.get("nome") or i.get("nome_exibicao"),
+                    "preco": i.get("preco_base") or i.get("preco") or i.get("preco_venda"),
+                }
+                for i in data[:20]
+                if isinstance(i, dict)
+            ],
+        }
     if isinstance(data, list):
         return {"quantidade": len(data), "amostra": data[:15]}
     return data
 
 
-def _summarize_tool(name: str, data: Any) -> str:
+def _uuidish(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    v = value.strip()
+    if re.fullmatch(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+        v,
+        re.I,
+    ):
+        return v
+    return None
+
+
+def _extract_pedido_id(data: Any) -> str | None:
+    if isinstance(data, dict):
+        return _uuidish(str(data.get("id") or data.get("pedido_id") or ""))
+    return None
+
+
+def _extract_catalog_rows(data: Any) -> list[dict[str, Any]]:
+    if isinstance(data, list):
+        return [r for r in data if isinstance(r, dict)]
+    if isinstance(data, dict):
+        for key in ("itens", "items", "amostra", "resultado"):
+            rows = data.get(key)
+            if isinstance(rows, list):
+                return [r for r in rows if isinstance(r, dict)]
+    return []
+
+
+def _pick_catalog_item_id(rows: list[dict[str, Any]], sku_hint: str | None = None) -> str | None:
+    if not rows:
+        return None
+    if sku_hint:
+        hint = sku_hint.strip().upper()
+        for row in rows:
+            code = str(
+                row.get("codigo_interno")
+                or row.get("codigo")
+                or row.get("sku")
+                or row.get("referencia")
+                or row.get("codigo_barras")
+                or ""
+            ).upper()
+            nome = str(row.get("nome") or row.get("nome_exibicao") or "").upper()
+            if hint and (hint == code or hint in code or hint in nome):
+                return _uuidish(str(row.get("id") or ""))
+    return _uuidish(str(rows[0].get("id") or ""))
+
+
+def _line_items_from_text(*texts: str) -> list[tuple[str, float]]:
+    """Extrai um ou mais (SKU, qtd) de frases como '1xPAD-0002 e 2 x PAD-0036'."""
+    blob = "\n".join(t for t in texts if t)
+    items: list[tuple[str, float]] = []
+    seen: set[str] = set()
+    for mq in re.finditer(
+        r"(\d+(?:[.,]\d+)?)\s*x\s*(?:item\s+)?([A-Za-z]{2,}-\d{3,})",
+        blob,
+        re.I,
+    ):
+        try:
+            qty = float(mq.group(1).replace(",", "."))
+        except ValueError:
+            qty = 1.0
+        sku = mq.group(2).upper()
+        if sku not in seen:
+            items.append((sku, max(qty, 0.001)))
+            seen.add(sku)
+    for m in re.finditer(r"(?<![A-Za-z0-9])([A-Za-z]{2,}-\d{3,})\b", blob, re.I):
+        sku = m.group(1).upper()
+        if sku in seen:
+            continue
+        items.append((sku, 1.0))
+        seen.add(sku)
+    return items
+
+
+def _sku_and_qty_from_text(*texts: str) -> tuple[str | None, float]:
+    items = _line_items_from_text(*texts)
+    if not items:
+        return None, 1.0
+    return items[0][0], items[0][1]
+
+
+def _wants_add_item(message: str, history: list[dict[str, str]]) -> bool:
+    blob = " ".join([message or ""] + [h.get("text") or "" for h in history[-6:]])
+    return bool(
+        re.search(
+            r"\b(adicion|inclu|coloc|lan[cç]a|inser|1x|pad-\d+|item|produto|baguete)\w*\b",
+            blob,
+            re.I,
+        )
+    )
+
+
+def _summarize_tool(name: str, data: Any, *, ok: bool = True, message: str | None = None) -> str:
     """Fallback local em linguagem natural (se a narração Gemini falhar)."""
+    if not ok:
+        return message or f"Não consegui concluir {name}."
+    if name == "abrir_pedido" and isinstance(data, dict):
+        num = data.get("numero") or "?"
+        return f"Pedido #{num} aberto."
+    if name == "adicionar_item_pedido" and isinstance(data, dict):
+        num = data.get("numero") or "?"
+        return f"Item incluído no pedido #{num}."
     if name == "listar_pedidos":
         rows = data if isinstance(data, list) else []
         if not rows:
@@ -172,6 +296,59 @@ def _summarize_tool(name: str, data: Any) -> str:
     if isinstance(data, dict):
         return f"Consulta {name} concluída."
     return f"Consulta {name} concluída."
+
+
+def _truthful_fallback(
+    tool_outputs: list[dict[str, Any]],
+    *,
+    wants_item: bool = False,
+) -> str:
+    """Mensagem amigável e honesta a partir do que realmente rodou."""
+    ok_writes = [t for t in tool_outputs if t.get("ok") and t["tool"] in {
+        "abrir_pedido", "adicionar_item_pedido", "alterar_item_pedido", "remover_item_pedido",
+        "definir_comandas_pedido", "aplicar_desconto", "registrar_pagamento", "concluir_pedido",
+    }]
+    fails = [t for t in tool_outputs if not t.get("ok")]
+    opened = any(t["tool"] == "abrir_pedido" and t.get("ok") for t in tool_outputs)
+    added = any(t["tool"] == "adicionar_item_pedido" and t.get("ok") for t in tool_outputs)
+    parts: list[str] = []
+    for t in ok_writes:
+        parts.append(_summarize_tool(t["tool"], t.get("data"), ok=True))
+    for t in fails:
+        # Se o item entrou no pedido já aberto, o erro de "abrir de novo" não importa ao cliente
+        if (
+            t["tool"] == "abrir_pedido"
+            and added
+            and "já está em outro pedido" in str(t.get("message") or "").lower()
+        ):
+            continue
+        detail = str(t.get("message") or "erro no sistema")
+        # Mensagem RPC costuma vir com JSON — resume
+        m = re.search(r"'message': '([^']+)'", detail)
+        if m:
+            detail = m.group(1)
+        parts.append(
+            "Não consegui "
+            + (
+                "adicionar o item ao pedido"
+                if t["tool"] == "adicionar_item_pedido"
+                else ("abrir um pedido novo" if t["tool"] == "abrir_pedido" else f"concluir {t['tool']}")
+            )
+            + f": {detail}."
+        )
+    if wants_item and opened and not added and not any(
+        t["tool"] == "adicionar_item_pedido" and not t.get("ok") for t in fails
+    ):
+        parts.append(
+            "O pedido até foi aberto, mas o item ainda não entrou. "
+            "Pode tentar de novo dizendo o código do produto (ex.: PAD-0002)?"
+        )
+    if not parts:
+        return (
+            "Não consegui concluir essa ação agora. "
+            "Nada foi gravado neste passo — pode tentar de novo em instantes?"
+        )
+    return " ".join(parts)
 
 
 async def _load_chat_history(
@@ -326,7 +503,12 @@ async def _narrate_tool_results(
         return "", 0, 0
 
     compact = [
-        {"tool": t["tool"], "resultado": _compact_tool_payload(t["tool"], t.get("data"))}
+        {
+            "tool": t["tool"],
+            "ok": bool(t.get("ok")),
+            "resultado": _compact_tool_payload(t["tool"], t.get("data")) if t.get("ok") else None,
+            "erro": t.get("message") if not t.get("ok") else None,
+        }
         for t in tool_outputs
     ]
     hist_txt = ""
@@ -338,14 +520,15 @@ async def _narrate_tool_results(
         f"{hist_txt}"
         "O usuário perguntou:\n"
         f"{user_message}\n\n"
-        "Você já consultou/alterou o sistema. Segue o resultado das tools (JSON compacto):\n"
+        "Resultado REAL das tools neste turno (JSON compacto):\n"
         f"{json.dumps(compact, ensure_ascii=False, default=str)}\n\n"
         "Responda em português do Brasil, em linguagem natural, objetiva e amigável, "
         "para o usuário final do balcão. "
         "NÃO devolva JSON. NÃO invente dados. "
-        "Se for contagem, diga o número com clareza; se listar, use bullets curtos "
-        "(número do pedido, valor, cliente). "
-        "Se executou abertura/alteração de pedido, confirme o que foi feito (sem pedir aprovação)."
+        "Só confirme ações com ok=true. Se ok=false ou a tool não rodou, diga com clareza "
+        "e de forma amigável que NÃO foi possível concluir (ex.: item não foi incluído). "
+        "Nunca diga que adicionou item se adicionar_item_pedido não estiver ok=true. "
+        "Se só abriu o pedido e o item falhou, diga as duas coisas."
     )
 
     try:
@@ -526,18 +709,21 @@ async def stream_chat_turn(
                 )
 
     is_confirm = bool(_CONFIRM_RE.match((message or "").strip()))
+    wants_item = _wants_add_item(message, history)
 
-    # Resposta direta do modelo (sem tools) — já em linguagem natural
-    if text and not fn_calls:
+    # Em confirmação (“sim”), NÃO emitir texto do modelo sem tools — evita falso positivo.
+    streamed_raw_text = False
+    if text and not fn_calls and not is_confirm:
         for piece in _chunk_tokens(text):
             yield {"event": "token", "data": {"text": piece}}
+        streamed_raw_text = True
 
     pending_cards: list[dict[str, Any]] = []
     tool_outputs: list[dict[str, Any]] = []
-    wrote = False
+    wrote_ok = False
 
     async def _exec_one(call: dict) -> AsyncIterator[dict[str, Any]]:
-        nonlocal wrote
+        nonlocal wrote_ok
         name = call.get("name")
         args = dict(call.get("args") or {})
         if name not in allowed_names:
@@ -573,12 +759,9 @@ async def stream_chat_turn(
         except Exception as exc:  # noqa: BLE001
             logger.exception("tool %s falhou", name)
             msg = str(getattr(exc, "detail", exc))
+            tool_outputs.append({"tool": name, "data": None, "ok": False, "message": msg})
             yield {"event": "error", "data": {"message": f"Falha em {name}: {msg}"}}
-            yield {"event": "token", "data": {"text": f"Não consegui executar {name}: {msg}\n"}}
             return
-
-        if name in write_tool_names:
-            wrote = True
 
         if result.pending_action:
             pending_cards.append(result.pending_action)
@@ -591,6 +774,9 @@ async def stream_chat_turn(
             }
             return
 
+        if name in write_tool_names and result.ok:
+            wrote_ok = True
+
         tool_outputs.append(
             {"tool": name, "data": result.data, "ok": result.ok, "message": result.message}
         )
@@ -599,9 +785,9 @@ async def stream_chat_turn(
             "data": {
                 "tool": name,
                 "ok": result.ok,
-                "summary": _summarize_tool(name, result.data)
-                if result.ok
-                else (result.message or "falha"),
+                "summary": _summarize_tool(
+                    name, result.data, ok=result.ok, message=result.message
+                ),
                 "count": len(result.data) if isinstance(result.data, list) else None,
             },
         }
@@ -610,23 +796,52 @@ async def stream_chat_turn(
         async for ev in _exec_one(call):
             yield ev
 
-    # 2ª rodada: após leituras (ex.: “sim” / “adicione na comanda”), mutações com IDs reais
+    # 2ª rodada: após leituras / “sim”, executar mutações de verdade
     write_intent = bool(
         re.search(
             r"\b(adicion|abra|abrir|coloque|lan[cç]a|cancele|cancelar|mescl|transf|"
-            r"desconto|pague|pagar|conclu|registre|defina|vincule)\w*\b",
+            r"desconto|pague|pagar|conclu|registre|defina|vincule|inser)\w*\b",
             message or "",
             re.I,
         )
     )
     need_followup = (
         settings.gemini_configured
-        and tool_outputs
-        and not wrote
+        and resolved_domain == "vendas"
+        and not wrote_ok
         and not pending_cards
-        and (is_confirm or write_intent)
+        and (is_confirm or write_intent or wants_item)
         and not audio_bytes
     )
+
+    async def _follow_mutations(prompt: str) -> AsyncIterator[dict[str, Any]]:
+        nonlocal inp, out, text
+        t_f, i_f, o_f, calls_f = await _call_gemini(
+            bundle["system_prompt"],
+            prompt,
+            tools,
+            model_code=model_code,
+            history=history + [{"role": "user", "text": message}],
+        )
+        inp += i_f
+        out += o_f
+        if not calls_f and t_f:
+            # Ignora texto-só em follow-up de mutação (falso positivo)
+            logger.info("follow-up sem tools (texto ignorado): %s", t_f[:120])
+            return
+        if not calls_f:
+            return
+        already = {t["tool"] for t in tool_outputs}
+        new_calls = [
+            c
+            for c in calls_f
+            if c.get("name") in write_tool_names or c.get("name") not in already
+        ]
+        writes = [c for c in new_calls if c.get("name") in write_tool_names]
+        for call in writes or new_calls:
+            async for ev in _exec_one(call):
+                yield ev
+
     if need_followup:
         yield {"event": "status", "data": {"text": "Aplicando ação com os dados consultados…"}}
         compact = [
@@ -638,69 +853,279 @@ async def stream_chat_turn(
             }
             for t in tool_outputs
         ]
+        hist_snip = [
+            {"role": h.get("role"), "text": (h.get("text") or "")[:500]}
+            for h in history[-8:]
+        ]
         follow_msg = (
             f"Mensagem do usuário: {message}\n\n"
+            f"Contexto recente: {json.dumps(hist_snip, ensure_ascii=False)}\n\n"
             "Resultado das tools já executadas neste turno (JSON):\n"
             f"{json.dumps(compact, ensure_ascii=False, default=str)}\n\n"
-            "Com esses dados, execute AGORA as mutações necessárias. "
-            "Se a intenção for abrir pedido E adicionar item, chame "
-            "abrir_pedido e adicionar_item_pedido juntos (várias function calls). "
-            "Para adicionar_item_pedido use o pedido_id retornado por abrir_pedido "
-            "(se ainda não abriu, abra primeiro) e o id do item do catálogo. "
-            "Use UUIDs reais do JSON. Não peça confirmação. Sem Central para criar/alterar."
+            "O usuário pediu a ação. Execute AGORA, nesta ordem:\n"
+            "1) listar_comandas (ou listar_mesas) e achar o UUID pelo número.\n"
+            "2) listar_pedidos status=aberto: se a comanda JÁ tem pedido, use esse pedido_id; "
+            "se estiver LIVRE, chame abrir_pedido com comanda_id.\n"
+            "3) buscar_catalogo pelos códigos (PAD-…) e chame adicionar_item_pedido "
+            "uma vez por item (várias function calls no mesmo turno).\n"
+            "Não peça confirmação. Não invente sucesso em texto — chame tools. Use UUIDs reais."
         )
-
-        async def _follow_mutations(prompt: str) -> None:
-            nonlocal inp, out, text
-            t_f, i_f, o_f, calls_f = await _call_gemini(
-                bundle["system_prompt"],
-                prompt,
-                tools,
-                model_code=model_code,
-                history=history + [{"role": "user", "text": message}],
-            )
-            inp += i_f
-            out += o_f
-            if not calls_f and t_f:
-                text = t_f
-            if not calls_f:
-                return
-            already = {t["tool"] for t in tool_outputs}
-            new_calls = [
-                c
-                for c in calls_f
-                if c.get("name") in write_tool_names or c.get("name") not in already
-            ]
-            # Preferir mutações se o modelo misturar com leituras
-            writes = [c for c in new_calls if c.get("name") in write_tool_names]
-            for call in writes or new_calls:
-                async for ev in _exec_one(call):
-                    yield ev
-
         async for ev in _follow_mutations(follow_msg):
             yield ev
 
-        # 3ª rodada: pediu item e o pedido abriu sem adicionar_item
-        tools_done = {t["tool"] for t in tool_outputs}
+    def _comanda_num_from_context() -> int | None:
+        blob = "\n".join([message or ""] + [h.get("text") or "" for h in history[-8:]])
+        m = re.search(r"\bcomandas?\s*(?:n[ºo°\.]*\s*)?(\d+)\b", blob, re.I)
+        if m:
+            return int(m.group(1))
+        m2 = re.search(r"\b(?:na|nº|n°)\s*comanda\s*(\d+)\b", blob, re.I)
+        return int(m2.group(1)) if m2 else None
+
+    def _pedido_id_from_outputs(comanda_num: int | None = None) -> str | None:
+        for t in reversed(tool_outputs):
+            if not t.get("ok"):
+                continue
+            if t["tool"] in {"abrir_pedido", "obter_pedido"}:
+                pid = _extract_pedido_id(t.get("data"))
+                if pid:
+                    return pid
+            if t["tool"] == "listar_pedidos" and isinstance(t.get("data"), list):
+                for row in t["data"]:
+                    if not isinstance(row, dict):
+                        continue
+                    if comanda_num is not None:
+                        cn = row.get("comanda_numero")
+                        try:
+                            if int(cn) != int(comanda_num):
+                                continue
+                        except (TypeError, ValueError):
+                            continue
+                    pid = _extract_pedido_id(row)
+                    if pid:
+                        return pid
+        return None
+
+    def _comanda_id_from_outputs(comanda_num: int | None) -> str | None:
+        if comanda_num is None:
+            return None
+        for t in reversed(tool_outputs):
+            if t["tool"] != "listar_comandas" or not t.get("ok"):
+                continue
+            rows = t.get("data") if isinstance(t.get("data"), list) else []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    if int(row.get("numero")) == int(comanda_num):
+                        return _uuidish(str(row.get("id") or ""))
+                except (TypeError, ValueError):
+                    continue
+        return None
+
+    # Recuperação determinística: abrir pedido se comanda livre + incluir 1..N itens
+    async def _ensure_add_item() -> AsyncIterator[dict[str, Any]]:
+        if "adicionar_item_pedido" not in allowed_names:
+            return
+        if not wants_item:
+            return
+
+        line_items = _line_items_from_text(
+            message,
+            *[h.get("text") or "" for h in history[-8:]],
+        )
+        if not line_items:
+            return
+
+        added_skus = {
+            (t.get("meta") or {}).get("sku")
+            for t in tool_outputs
+            if t["tool"] == "adicionar_item_pedido" and t.get("ok")
+        }
+        pending_items = [(sku, qty) for sku, qty in line_items if sku not in added_skus]
+        if not pending_items and any(
+            t["tool"] == "adicionar_item_pedido" and t.get("ok") for t in tool_outputs
+        ):
+            return
+
+        comanda_num = _comanda_num_from_context()
+        pedido_id = _pedido_id_from_outputs(comanda_num)
+
+        # Localizar pedido aberto da comanda (se houver)
+        if not pedido_id and comanda_num is not None and "listar_pedidos" in allowed_names:
+            yield {"event": "status", "data": {"text": "Verificando pedido da comanda…"}}
+            async for ev in _exec_one(
+                {
+                    "name": "listar_pedidos",
+                    "args": {"status": "aberto", "limite": 50, "conta_id": tenant_id},
+                }
+            ):
+                yield ev
+            pedido_id = _pedido_id_from_outputs(comanda_num)
+
+        # Comanda livre → abrir pedido novo
+        if not pedido_id and comanda_num is not None and "abrir_pedido" in allowed_names:
+            comanda_id = _comanda_id_from_outputs(comanda_num)
+            if not comanda_id and "listar_comandas" in allowed_names:
+                yield {"event": "status", "data": {"text": f"Localizando comanda {comanda_num}…"}}
+                async for ev in _exec_one(
+                    {"name": "listar_comandas", "args": {"empresa_ids": empresa_ids}}
+                ):
+                    yield ev
+                comanda_id = _comanda_id_from_outputs(comanda_num)
+            if not comanda_id:
+                tool_outputs.append(
+                    {
+                        "tool": "abrir_pedido",
+                        "data": None,
+                        "ok": False,
+                        "message": f"Não achei a comanda {comanda_num} no escopo.",
+                    }
+                )
+                return
+            if not empresa_ids:
+                tool_outputs.append(
+                    {
+                        "tool": "abrir_pedido",
+                        "data": None,
+                        "ok": False,
+                        "message": "Selecione uma empresa no topo do app para abrir o pedido.",
+                    }
+                )
+                return
+            yield {"event": "status", "data": {"text": f"Abrindo pedido na comanda {comanda_num}…"}}
+            async for ev in _exec_one(
+                {
+                    "name": "abrir_pedido",
+                    "args": {
+                        "empresa_id": empresa_ids[0],
+                        "comanda_id": comanda_id,
+                        "origem": "agente",
+                    },
+                }
+            ):
+                yield ev
+            pedido_id = _pedido_id_from_outputs(comanda_num)
+            # Se falhou porque já existe pedido (corrida), relistar
+            if not pedido_id:
+                async for ev in _exec_one(
+                    {
+                        "name": "listar_pedidos",
+                        "args": {"status": "aberto", "limite": 50, "conta_id": tenant_id},
+                    }
+                ):
+                    yield ev
+                pedido_id = _pedido_id_from_outputs(comanda_num)
+
+        if not pedido_id:
+            tool_outputs.append(
+                {
+                    "tool": "adicionar_item_pedido",
+                    "data": None,
+                    "ok": False,
+                    "message": (
+                        "Não consegui abrir nem localizar um pedido"
+                        + (f" na comanda {comanda_num}." if comanda_num else ".")
+                    ),
+                }
+            )
+            return
+
+        # Resolver e incluir cada SKU
+        for sku_hint, qty in pending_items:
+            item_id = None
+            for t in tool_outputs:
+                if t["tool"] == "buscar_catalogo" and t.get("ok"):
+                    item_id = _pick_catalog_item_id(
+                        _extract_catalog_rows(t.get("data")), sku_hint
+                    )
+                    if item_id:
+                        break
+            if not item_id and empresa_ids and "buscar_catalogo" in allowed_names:
+                yield {"event": "status", "data": {"text": f"Buscando {sku_hint} no catálogo…"}}
+                async for ev in _exec_one(
+                    {
+                        "name": "buscar_catalogo",
+                        "args": {"empresa_id": empresa_ids[0], "texto": sku_hint},
+                    }
+                ):
+                    yield ev
+                for t in reversed(tool_outputs):
+                    if t["tool"] == "buscar_catalogo" and t.get("ok"):
+                        item_id = _pick_catalog_item_id(
+                            _extract_catalog_rows(t.get("data")), sku_hint
+                        )
+                        if item_id:
+                            break
+            if not item_id:
+                tool_outputs.append(
+                    {
+                        "tool": "adicionar_item_pedido",
+                        "data": None,
+                        "ok": False,
+                        "message": f"Não achei o produto {sku_hint} no catálogo.",
+                        "meta": {"sku": sku_hint},
+                    }
+                )
+                continue
+
+            yield {
+                "event": "status",
+                "data": {"text": f"Incluindo {qty:g}× {sku_hint} no pedido…"},
+            }
+            before = len(tool_outputs)
+            async for ev in _exec_one(
+                {
+                    "name": "adicionar_item_pedido",
+                    "args": {
+                        "pedido_id": pedido_id,
+                        "item_id": item_id,
+                        "quantidade": qty,
+                    },
+                }
+            ):
+                yield ev
+            # marca SKU no último output de add
+            for t in tool_outputs[before:]:
+                if t["tool"] == "adicionar_item_pedido":
+                    t["meta"] = {**(t.get("meta") or {}), "sku": sku_hint, "quantidade": qty}
+
+    if resolved_domain == "vendas" and (is_confirm or write_intent or wants_item):
+        # 3ª rodada Gemini se ainda faltou adicionar após abrir
+        tools_ok = {t["tool"] for t in tool_outputs if t.get("ok")}
         if (
-            "abrir_pedido" in tools_done
-            and "adicionar_item_pedido" not in tools_done
-            and any(t["tool"] == "buscar_catalogo" for t in tool_outputs)
+            settings.gemini_configured
+            and "abrir_pedido" in tools_ok
+            and "adicionar_item_pedido" not in tools_ok
+            and wants_item
         ):
             yield {"event": "status", "data": {"text": "Adicionando item ao pedido…"}}
-            ped_out = next(t for t in tool_outputs if t["tool"] == "abrir_pedido")
-            cat_out = next(t for t in tool_outputs if t["tool"] == "buscar_catalogo")
+            ped_out = next(t for t in tool_outputs if t["tool"] == "abrir_pedido" and t.get("ok"))
+            cat_bits = [
+                t for t in tool_outputs if t["tool"] == "buscar_catalogo" and t.get("ok")
+            ]
             round3 = (
-                "O pedido já foi aberto. Agora chame APENAS adicionar_item_pedido "
-                "com pedido_id e item_id (catalogo) corretos.\n"
+                "O pedido já foi aberto. Chame APENAS adicionar_item_pedido "
+                "com pedido_id e item_id (catálogo) corretos.\n"
                 f"abrir_pedido → {json.dumps(_compact_tool_payload('abrir_pedido', ped_out.get('data')), ensure_ascii=False, default=str)}\n"
-                f"buscar_catalogo → {json.dumps(_compact_tool_payload('buscar_catalogo', cat_out.get('data')), ensure_ascii=False, default=str)}\n"
-                "Quantidade 1. Não peça confirmação."
             )
+            if cat_bits:
+                round3 += (
+                    "buscar_catalogo → "
+                    + json.dumps(
+                        _compact_tool_payload("buscar_catalogo", cat_bits[-1].get("data")),
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                    + "\n"
+                )
+            round3 += "Não peça confirmação. Sem texto sem tool."
             async for ev in _follow_mutations(round3):
                 yield ev
 
-    # Narração final em linguagem natural
+        async for ev in _ensure_add_item():
+            yield ev
+
+    # Narração final — só com base no que realmente rodou
     if tool_outputs or pending_cards:
         yield {"event": "status", "data": {"text": "Preparando resposta…"}}
         narrated, n_in, n_out = await _narrate_tool_results(
@@ -712,13 +1137,26 @@ async def stream_chat_turn(
         )
         inp += n_in
         out += n_out
-        final = narrated.strip() if narrated else "\n".join(
-            _summarize_tool(t["tool"], t.get("data")) for t in tool_outputs
+        final = narrated.strip() if narrated else _truthful_fallback(
+            tool_outputs, wants_item=wants_item
         )
+        # Cinto de segurança: se pediu item e não adicionou, não deixe narrativa inventar
+        added_ok = any(
+            t["tool"] == "adicionar_item_pedido" and t.get("ok") for t in tool_outputs
+        )
+        if wants_item and not added_ok:
+            final = _truthful_fallback(tool_outputs, wants_item=True)
         if final:
             for piece in _chunk_tokens(final):
                 yield {"event": "token", "data": {"text": piece}}
-    elif text and not fn_calls:
+    elif is_confirm and not wrote_ok:
+        msg = (
+            "Não consegui concluir essa confirmação agora — nada foi gravado neste passo. "
+            "Pode repetir o pedido (comanda + código do produto) que eu tento de novo?"
+        )
+        for piece in _chunk_tokens(msg):
+            yield {"event": "token", "data": {"text": piece}}
+    elif text and not fn_calls and streamed_raw_text:
         pass  # já emitido
     elif not text and not tool_outputs and not pending_cards:
         yield {"event": "token", "data": {"text": "Não consegui produzir uma resposta útil neste turno."}}
@@ -732,6 +1170,8 @@ async def stream_chat_turn(
             input_tokens=inp or 40,
             output_tokens=out or max(len(text) // 4, 20),
             agent_domain=resolved_domain,
+            origem="chat",
+            empresa_ids=empresa_ids,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("billing after: %s", exc)

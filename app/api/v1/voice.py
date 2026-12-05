@@ -12,6 +12,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
 
+from app.agents.callbacks.billing import before_model_callback, registrar_uso_modelo
 from app.core.auth import UserContext, require_tenant
 from app.core.config import get_settings
 
@@ -20,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 BUCKET = "ze-chat-attachments"
 MAX_AUDIO = 8_000_000
+PROMPT_STT = (
+    "Transcreva o áudio em português do Brasil. "
+    "Devolva somente o texto falado, sem aspas nem comentários."
+)
 
 
 class TtsIn(BaseModel):
@@ -32,7 +37,14 @@ class LiveSessionIn(BaseModel):
     domain: str = "vendas"
 
 
-async def _transcribe_gemini(content: bytes, mime: str, filename: str) -> str:
+def _usage_tokens(resp: Any) -> tuple[int, int]:
+    usage = getattr(resp, "usage_metadata", None)
+    inp = int(getattr(usage, "prompt_token_count", None) or getattr(usage, "input_tokens", None) or 0)
+    out = int(getattr(usage, "candidates_token_count", None) or getattr(usage, "output_tokens", None) or 0)
+    return inp, out
+
+
+async def _transcribe_gemini(content: bytes, mime: str, filename: str) -> tuple[str, str, int, int]:
     settings = get_settings()
     if not settings.gemini_configured:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "GEMINI_API_KEY ausente")
@@ -41,58 +53,66 @@ async def _transcribe_gemini(content: bytes, mime: str, filename: str) -> str:
     from google.genai import types
 
     client = genai.Client(api_key=settings.gemini_api_key.strip())
-    # Modelos com áudio: flash lite / hydrogen costumam aceitar inline audio
-    model = (settings.agente_modelo or "gemini-4-hydrogen").strip()
+    preferred = "gemini-3.5-transcribe"
+    fallback = (settings.agente_modelo or "gemini-4-hydrogen").strip()
 
-    def _run() -> str:
+    def _run_one(model_code: str) -> tuple[str, int, int]:
         part = types.Part.from_bytes(data=content, mime_type=mime or "audio/webm")
         resp = client.models.generate_content(
-            model=model,
+            model=model_code,
             contents=[
                 types.Content(
                     role="user",
                     parts=[
                         part,
-                        types.Part.from_text(
-                            text=(
-                                "Transcreva o áudio em português do Brasil. "
-                                "Devolva somente o texto falado, sem aspas nem comentários. "
-                                f"Arquivo: {filename}"
-                            )
-                        ),
+                        types.Part.from_text(text=f"{PROMPT_STT} Arquivo: {filename}"),
                     ],
                 )
             ],
             config=types.GenerateContentConfig(temperature=0.1),
         )
-        return (getattr(resp, "text", None) or "").strip()
+        text = (getattr(resp, "text", None) or "").strip()
+        inp, out = _usage_tokens(resp)
+        return text, inp, out
+
+    def _run() -> tuple[str, str, int, int]:
+        try:
+            text, inp, out = _run_one(preferred)
+            return text, preferred, inp, out
+        except Exception as exc:  # noqa: BLE001
+            logger.info("STT %s falhou (%s); tentando %s", preferred, exc, fallback)
+            text, inp, out = _run_one(fallback)
+            return text, fallback, inp, out
 
     try:
-        text = await asyncio.wait_for(asyncio.to_thread(_run), timeout=45)
+        text, used_model, inp, out = await asyncio.wait_for(asyncio.to_thread(_run), timeout=45)
     except Exception as exc:  # noqa: BLE001
         logger.exception("transcribe falhou: %s", exc)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Falha na transcrição: {exc}") from exc
     if not text:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Não foi possível entender o áudio")
-    return text
+    if inp <= 0:
+        inp = max(len(content) // 320, 40)
+    if out <= 0:
+        out = max(len(text) // 4, 10)
+    return text, used_model, inp, out
 
 
-async def _tts_gemini(text: str, voice: str) -> bytes | None:
-    """Tenta Gemini TTS; retorna bytes de áudio ou None se indisponível."""
+async def _tts_gemini(text: str, voice: str) -> tuple[bytes | None, str, int, int]:
     settings = get_settings()
+    model = "gemini-2.5-flash-preview-tts"
     if not settings.gemini_configured:
-        return None
+        return None, model, 0, 0
     try:
         from google import genai
         from google.genai import types
 
         client = genai.Client(api_key=settings.gemini_api_key.strip())
 
-        def _run() -> bytes | None:
-            # API TTS (quando o modelo existir no projeto)
+        def _run() -> tuple[bytes | None, int, int]:
             try:
                 resp = client.models.generate_content(
-                    model="gemini-2.5-flash-preview-tts",
+                    model=model,
                     contents=text,
                     config=types.GenerateContentConfig(
                         response_modalities=["AUDIO"],
@@ -103,6 +123,7 @@ async def _tts_gemini(text: str, voice: str) -> bytes | None:
                         ),
                     ),
                 )
+                inp, out = _usage_tokens(resp)
                 for cand in getattr(resp, "candidates", None) or []:
                     content = getattr(cand, "content", None)
                     for part in getattr(content, "parts", None) or []:
@@ -110,17 +131,22 @@ async def _tts_gemini(text: str, voice: str) -> bytes | None:
                         if inline and getattr(inline, "data", None):
                             data = inline.data
                             if isinstance(data, str):
-                                return base64.b64decode(data)
-                            return bytes(data)
+                                return base64.b64decode(data), inp, out
+                            return bytes(data), inp, out
             except Exception as exc:  # noqa: BLE001
                 logger.info("TTS Gemini indisponível: %s", exc)
-                return None
-            return None
+                return None, 0, 0
+            return None, 0, 0
 
-        return await asyncio.wait_for(asyncio.to_thread(_run), timeout=40)
+        audio, inp, out = await asyncio.wait_for(asyncio.to_thread(_run), timeout=40)
+        if audio and inp <= 0:
+            inp = max(len(text) // 4, 20)
+        if audio and out <= 0:
+            out = max(len(audio) // 320, 40)
+        return audio, model, inp, out
     except Exception as exc:  # noqa: BLE001
         logger.info("TTS skip: %s", exc)
-        return None
+        return None, model, 0, 0
 
 
 @router.post("/transcribe")
@@ -129,13 +155,13 @@ async def transcribe_audio(
     session_id: str | None = Form(None),
     ctx: UserContext = Depends(require_tenant),
 ) -> dict[str, Any]:
+    await before_model_callback(ctx.access_token)
     content = await file.read()
     if len(content) > MAX_AUDIO:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Áudio > 8MB")
     mime = file.content_type or "audio/webm"
     filename = file.filename or "voz.webm"
 
-    # Guarda no Storage (opcional, melhor rastreio)
     path = None
     settings = get_settings()
     if (settings.supabase_service_role_key or "").strip():
@@ -156,20 +182,55 @@ async def transcribe_audio(
         except Exception:  # noqa: BLE001
             path = None
 
-    text = await _transcribe_gemini(content, mime, filename)
-    return {"ok": True, "text": text, "path": path, "mime": mime}
+    text, model_code, inp, out = await _transcribe_gemini(content, mime, filename)
+    billing = None
+    try:
+        billing = await registrar_uso_modelo(
+            access_token=ctx.access_token,
+            session_id=session_id,
+            model_code=model_code,
+            input_tokens=inp,
+            output_tokens=out,
+            agent_domain="voice_stt",
+            origem="voice_stt",
+            empresa_ids=ctx.empresa_ids,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("billing voice_stt: %s", exc)
+
+    return {
+        "ok": True,
+        "text": text,
+        "path": path,
+        "mime": mime,
+        "model_code": model_code,
+        "billing": billing,
+    }
 
 
 @router.post("/tts")
 async def synthesize_tts(body: TtsIn, ctx: UserContext = Depends(require_tenant)) -> dict[str, Any]:
-    _ = ctx
     settings = get_settings()
     if not settings.gemini_configured:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "TTS requer GEMINI_API_KEY")
 
-    audio = await _tts_gemini(body.text, body.voice)
+    await before_model_callback(ctx.access_token)
+    audio, model_code, inp, out = await _tts_gemini(body.text, body.voice)
+    billing = None
     if audio:
-        # Salva temporário no storage se possível; senão data URL
+        try:
+            billing = await registrar_uso_modelo(
+                access_token=ctx.access_token,
+                session_id=None,
+                model_code=model_code,
+                input_tokens=inp,
+                output_tokens=out,
+                agent_domain="voice_tts",
+                origem="voice_tts",
+                empresa_ids=ctx.empresa_ids,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("billing voice_tts: %s", exc)
         b64 = base64.b64encode(audio).decode("ascii")
         return {
             "ok": True,
@@ -180,6 +241,8 @@ async def synthesize_tts(body: TtsIn, ctx: UserContext = Depends(require_tenant)
             "text": body.text,
             "voice": body.voice,
             "fallback_browser_tts": False,
+            "model_code": model_code,
+            "billing": billing,
         }
 
     return {
@@ -191,6 +254,7 @@ async def synthesize_tts(body: TtsIn, ctx: UserContext = Depends(require_tenant)
         "audio_url": None,
         "audio_base64": None,
         "fallback_browser_tts": True,
+        "billing": None,
     }
 
 

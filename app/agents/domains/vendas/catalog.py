@@ -452,7 +452,12 @@ VENDAS_CATALOG: list[dict[str, Any]] = [
     {
         "name": "abrir_pedido",
         "kind": "hitl",
-        "description": "Abre novo pedido na hora (PDV/mesa/comanda/agente). Não requer aprovação.",
+        "description": (
+            "Abre novo pedido na hora (PDV/mesa/comanda/agente). "
+            "Use quando a comanda/mesa estiver livre. Depois chame adicionar_item_pedido. "
+            "Se a comanda já tiver pedido aberto, NÃO chame de novo — só adicione itens. "
+            "Não requer aprovação."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
@@ -572,7 +577,11 @@ VENDAS_CATALOG: list[dict[str, Any]] = [
     {
         "name": "adicionar_item_pedido",
         "kind": "hitl",
-        "description": "Adiciona item do catálogo a um pedido na hora. Não requer aprovação.",
+        "description": (
+            "Adiciona item do catálogo a um pedido na hora (p_item_id = id do catálogo). "
+            "Requer pedido_id já existente (abrir_pedido antes se a comanda estava livre). "
+            "Vários itens = várias chamadas. Não requer aprovação."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
