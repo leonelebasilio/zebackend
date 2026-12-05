@@ -171,15 +171,29 @@ async def voice_live_endpoint(websocket: WebSocket) -> None:
         current_route = str(init_msg.get("current_route") or "/")
         empresa_ids = list(init_msg.get("empresa_ids") or user_ctx.empresa_ids or [])
         await websocket.send_json(
-            {"type": "tool_status", "agent": domain, "message": "Validando sessão…"}
+            {"type": "tool_status", "agent": domain, "message": "Conferindo sua conta…"}
         )
         session_id = await _ensure_chat_session(
             user_ctx.access_token, init_msg.get("session_id"), domain
         )
+        if not empresa_ids:
+            await websocket.send_json(
+                {
+                    "type": "error",
+                    "code": "no_empresa",
+                    "message": "Selecione uma empresa no topo do app para eu consultar pedidos e comandas.",
+                }
+            )
+            await _close_soft(4005, "no_empresa")
+            return
 
         # 3) Orquestrador ADK
         await websocket.send_json(
-            {"type": "tool_status", "agent": domain, "message": "Preparando o Zé…"}
+            {
+                "type": "tool_status",
+                "agent": domain,
+                "message": "Preparando o Zé e as ferramentas…",
+            }
         )
         bundle = await build_ze_orchestrator_for_user(
             user_ctx=user_ctx,
@@ -233,10 +247,18 @@ async def voice_live_endpoint(websocket: WebSocket) -> None:
             {
                 "type": "tool_status",
                 "agent": domain,
-                "message": "Abrindo sessão de voz…",
+                "message": "Abrindo o microfone…",
             }
         )
-        await websocket.send_json({"type": "ready", "session_id": session_id, "model": live_model_id})
+        await websocket.send_json(
+            {
+                "type": "ready",
+                "session_id": session_id,
+                "model": live_model_id,
+                "tools": len(bundle.tool_names),
+                "empresas": len(empresa_ids),
+            }
+        )
         guard.touch()
         watchdog_task = asyncio.create_task(watchdog_loop(guard, on_close=_on_watchdog))
 
