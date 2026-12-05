@@ -61,14 +61,12 @@ async def _fetch_user(token: str, settings: Settings) -> dict[str, Any]:
     return resp.json()
 
 
-async def get_user_context(
-    creds: HTTPAuthorizationCredentials | None = Depends(bearer),
-    settings: Settings = Depends(get_settings),
-) -> UserContext:
-    if creds is None or not creds.credentials:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Authorization Bearer obrigatório")
+async def user_context_from_token(token: str, settings: Settings | None = None) -> UserContext:
+    """Resolve UserContext a partir de um JWT (HTTP Bearer ou 1º frame WebSocket)."""
+    settings = settings or get_settings()
+    if not token:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token obrigatório")
 
-    token = creds.credentials
     claims = _decode_token(token, settings)
     user_id = claims.get("sub")
     email = claims.get("email")
@@ -110,6 +108,20 @@ async def get_user_context(
         empresa_ids=empresa_ids,
         perfil=perfil if isinstance(perfil, dict) else None,
     )
+
+
+async def get_user_context(
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+    settings: Settings = Depends(get_settings),
+) -> UserContext:
+    if creds is None or not creds.credentials:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Authorization Bearer obrigatório")
+    return await user_context_from_token(creds.credentials, settings)
+
+
+async def verify_supabase_jwt(token: str) -> UserContext:
+    """Alias usado pelo WebSocket Live (auth no primeiro frame)."""
+    return await user_context_from_token(token)
 
 
 def require_tenant(ctx: UserContext = Depends(get_user_context)) -> UserContext:

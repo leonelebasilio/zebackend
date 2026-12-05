@@ -23,6 +23,14 @@ class Settings(BaseSettings):
     )
     # Padrão custo-benefício para agentes (lista Gemini 4).
     agente_modelo: str = "gemini-4-hydrogen"
+    # Modelo Live (áudio bidirecional). Vazio = resolve via ai_models_catalog.
+    gemini_live_model: str = Field(
+        default="",
+        validation_alias=AliasChoices("GEMINI_LIVE_MODEL", "GEMINI_LIVE_MODEL_CODE"),
+    )
+    live_idle_seconds: int = 90
+    live_max_minutes: int = 15
+    live_min_credits: int = 5
     credit_margin: float = 1.5
     default_turn_credits: int = 1
 

@@ -13,6 +13,12 @@ from app.core.scheduler import start_scheduler_worker, stop_scheduler_worker
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     clear_settings_cache()
+    try:
+        from app.core.adk_live_patch import apply_adk_live_audio_protocol_patch
+
+        apply_adk_live_audio_protocol_patch()
+    except Exception:  # noqa: BLE001
+        pass
     start_scheduler_worker()
     try:
         yield

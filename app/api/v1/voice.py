@@ -262,19 +262,28 @@ async def synthesize_tts(body: TtsIn, ctx: UserContext = Depends(require_tenant)
 async def open_live_session(
     body: LiveSessionIn, ctx: UserContext = Depends(require_tenant)
 ) -> dict[str, Any]:
-    """Modo conversa por voz: push-to-talk no FE + STT/TTS neste backend."""
-    _ = body
+    """Metadados da sessão Live (o áudio sobe pelo WebSocket `/voice/live`)."""
+    _ = (body, ctx)
     settings = get_settings()
+    live_ready = settings.gemini_configured
     return {
         "ok": True,
-        "status": "push_to_talk",
+        "status": "ready" if live_ready else "unavailable",
         "message": (
-            "Push-to-talk: grave o áudio e envie direto ao modelo no chat "
-            "(sem STT prévio); a resposta pode ser lida em voz alta."
+            "Conversa ao vivo via WebSocket (Gemini Live + ADK). "
+            "PTT/texto continuam como fallback."
+            if live_ready
+            else "Configure GEMINI_API_KEY para habilitar a conversa ao vivo."
         ),
         "gemini_configured": settings.gemini_configured,
+        "ws_path": "/api/v1/voice/live",
         "ws_url": None,
-        "mode": "audio_to_model",
+        "mode": "gemini_live_bidi" if live_ready else "push_to_talk",
+        "audio": {
+            "upstream_pcm_hz": 16000,
+            "downstream_pcm_hz": 24000,
+            "encoding": "pcm_s16le_mono",
+        },
     }
 
 
@@ -282,9 +291,12 @@ async def open_live_session(
 async def voice_status(ctx: UserContext = Depends(require_tenant)) -> dict[str, Any]:
     _ = ctx
     settings = get_settings()
+    live_ready = settings.gemini_configured
     return {
         "tts": "ready_or_browser_fallback",
         "stt": "optional_legacy_transcribe",
-        "live": "audio_to_model",
+        "live": "ready" if live_ready else "unavailable",
+        "ws_path": "/api/v1/voice/live",
         "gemini_configured": settings.gemini_configured,
+        "mode": "gemini_live_bidi" if live_ready else "push_to_talk",
     }

@@ -9,3 +9,5 @@ python-multipart>=0.0.9
 email-validator>=2.1
 tenacity>=8.5
 google-genai>=1.0
+google-adk>=1.0
+websockets>=12.0
