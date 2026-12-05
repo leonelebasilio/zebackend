@@ -44,7 +44,6 @@ def _decode_token(token: str, settings: Settings) -> dict[str, Any]:
             options={"verify_aud": True},
         )
     except JWTError as exc:
-        # JWKS (ES256/RS256) — fallback via userinfo do Auth
         logger.debug("HS256 falhou (%s); tentando validar via Auth API", exc)
         return {}
 
@@ -90,12 +89,15 @@ async def get_user_context(
     try:
         perfil = await client.rpc("get_meu_perfil")
         if isinstance(perfil, dict):
-            conta = perfil.get("conta") or {}
-            tenant_id = conta.get("id") or perfil.get("conta_id")
-            role = conta.get("papel_conta") or perfil.get("papel_conta")
-            empresas = perfil.get("empresas") or []
-            if isinstance(empresas, list):
-                empresa_ids = [str(e.get("id")) for e in empresas if isinstance(e, dict) and e.get("id")]
+            contas = perfil.get("contas") or []
+            if isinstance(contas, list) and contas:
+                conta0 = contas[0] if isinstance(contas[0], dict) else {}
+                tenant_id = conta0.get("id")
+                role = conta0.get("papel_conta")
+                if tenant_id:
+                    empresas = await client.rpc("listar_empresas", {"p_conta_id": tenant_id})
+                    if isinstance(empresas, list):
+                        empresa_ids = [str(e.get("id")) for e in empresas if isinstance(e, dict) and e.get("id")]
     except Exception as exc:  # noqa: BLE001
         logger.warning("get_meu_perfil falhou: %s", exc)
 
