@@ -7,23 +7,14 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
-from app.agents.domains.vendas.tools import _to_rpc_payload
+from app.agents.domains.vendas.catalog import build_payload, hitl_names
 from app.core.auth import UserContext, require_tenant
 from app.core.scheduler import process_due_schedules
 from app.core.supabase_client import SupabaseUserClient
 
 router = APIRouter()
 
-ALLOWED_TOOLS = {
-    "abrir_pedido",
-    "adicionar_item_pedido",
-    "aplicar_desconto",
-    "concluir_pedido",
-    "cancelar_pedido",
-    "salvar_item_catalogo",
-    "registrar_pagamento",
-    "salvar_cliente",
-}
+ALLOWED_TOOLS = hitl_names()
 
 
 class ScheduleIn(BaseModel):
@@ -51,7 +42,7 @@ async def create_schedule(body: ScheduleIn, ctx: UserContext = Depends(require_t
     if not body.run_at and not (body.cron or "").strip():
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Informe run_at ou cron")
 
-    rpc_args = _to_rpc_payload(body.tool_name, body.args)
+    rpc_args = build_payload(body.tool_name, body.args)
     summary = body.summary or f"Agendamento: {body.title} ({body.tool_name})"
     payload = {
         "tool_name": body.tool_name,

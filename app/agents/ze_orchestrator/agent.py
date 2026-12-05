@@ -414,6 +414,9 @@ async def stream_chat_turn(
                     args=args,
                     access_token=access_token,
                     empresa_ids=empresa_ids,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    session_id=sid,
                 )
             else:
                 result = await run_vendas_tool(

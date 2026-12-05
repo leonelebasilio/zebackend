@@ -1,77 +1,13 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
 from typing import Any
 
+from app.agents.callbacks.security import create_pending_action, hitl_tool_names
+from app.agents.domains.financeiro.catalog import build_payload, by_name, tool_defs
 from app.agents.domains.vendas.schemas import ToolResult
 from app.core.supabase_client import SupabaseUserClient
 
-FINANCEIRO_TOOL_DEFS: list[dict[str, Any]] = [
-    {
-        "name": "resumo_financeiro_painel",
-        "description": "Resumo do painel financeiro (período).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "de": {"type": "string", "description": "YYYY-MM-DD"},
-                "ate": {"type": "string", "description": "YYYY-MM-DD"},
-            },
-        },
-    },
-    {
-        "name": "resumo_fluxo_caixa",
-        "description": "Resumo de fluxo de caixa no período.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "de": {"type": "string"},
-                "ate": {"type": "string"},
-            },
-        },
-    },
-    {
-        "name": "resumo_dre",
-        "description": "Resumo DRE no período.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "de": {"type": "string"},
-                "ate": {"type": "string"},
-            },
-        },
-    },
-    {
-        "name": "listar_titulos_receber",
-        "description": "Lista títulos a receber de uma empresa.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "empresa_id": {"type": "string"},
-                "status": {"type": "string"},
-            },
-            "required": ["empresa_id"],
-        },
-    },
-    {
-        "name": "listar_titulos_pagar",
-        "description": "Lista títulos a pagar de uma empresa.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "empresa_id": {"type": "string"},
-                "status": {"type": "string"},
-            },
-            "required": ["empresa_id"],
-        },
-    },
-]
-
-
-def _periodo(args: dict[str, Any]) -> tuple[str, str]:
-    hoje = date.today()
-    de = args.get("de") or (hoje - timedelta(days=30)).isoformat()
-    ate = args.get("ate") or hoje.isoformat()
-    return str(de), str(ate)
+FINANCEIRO_TOOL_DEFS = tool_defs()
 
 
 async def run_financeiro_tool(
@@ -80,58 +16,38 @@ async def run_financeiro_tool(
     args: dict[str, Any],
     access_token: str,
     empresa_ids: list[str],
+    tenant_id: str | None = None,
+    user_id: str | None = None,
+    session_id: str | None = None,
 ) -> ToolResult:
     client = SupabaseUserClient(access_token)
-    de, ate = _periodo(args)
-    empresas = args.get("empresa_ids") or empresa_ids
+    meta = by_name(tool_name)
+    if not meta:
+        return ToolResult(ok=False, message=f"Tool financeira desconhecida: {tool_name}")
 
-    if tool_name == "resumo_financeiro_painel":
-        data = await client.rpc(
-            "resumo_financeiro_painel",
-            {"p_empresa_ids": empresas, "p_de": de, "p_ate": ate},
+    if not args.get("empresa_ids"):
+        args["empresa_ids"] = empresa_ids
+    if not args.get("empresa_id") and len(empresa_ids) == 1:
+        args["empresa_id"] = empresa_ids[0]
+
+    payload = build_payload(tool_name, args)
+
+    if meta["kind"] == "hitl" or tool_name in hitl_tool_names():
+        summary = f"Financeiro: {tool_name}"
+        pending = await create_pending_action(
+            tenant_id=tenant_id or "",
+            user_id=user_id or "",
+            access_token=access_token,
+            agent_domain="financeiro",
+            tool_name=tool_name,
+            action_summary=summary,
+            payload_json=payload,
+            session_id=session_id,
         )
+        return ToolResult(ok=True, pending_action=pending, message=f"Ação pendente de aprovação: {summary}")
+
+    try:
+        data = await client.rpc(tool_name, payload)
         return ToolResult(ok=True, data=data)
-
-    if tool_name == "resumo_fluxo_caixa":
-        data = await client.rpc(
-            "resumo_fluxo_caixa",
-            {"p_empresa_ids": empresas, "p_de": de, "p_ate": ate},
-        )
-        return ToolResult(ok=True, data=data)
-
-    if tool_name == "resumo_dre":
-        data = await client.rpc(
-            "resumo_dre",
-            {"p_empresa_ids": empresas, "p_de": de, "p_ate": ate},
-        )
-        return ToolResult(ok=True, data=data)
-
-    empresa_id = args.get("empresa_id") or (empresas[0] if empresas else None)
-    if not empresa_id:
-        return ToolResult(ok=False, message="empresa_id obrigatório")
-
-    if tool_name == "listar_titulos_receber":
-        data = await client.rpc(
-            "listar_titulos_receber",
-            {
-                "p_empresa_id": empresa_id,
-                "p_status": args.get("status"),
-                "p_vencimento_de": None,
-                "p_vencimento_ate": None,
-            },
-        )
-        return ToolResult(ok=True, data=data)
-
-    if tool_name == "listar_titulos_pagar":
-        data = await client.rpc(
-            "listar_titulos_pagar",
-            {
-                "p_empresa_id": empresa_id,
-                "p_status": args.get("status"),
-                "p_vencimento_de": None,
-                "p_vencimento_ate": None,
-            },
-        )
-        return ToolResult(ok=True, data=data)
-
-    return ToolResult(ok=False, message=f"Tool financeira desconhecida: {tool_name}")
+    except Exception as exc:  # noqa: BLE001
+        return ToolResult(ok=False, message=str(getattr(exc, "detail", exc)))
