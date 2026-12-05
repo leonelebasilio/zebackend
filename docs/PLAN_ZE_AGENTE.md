@@ -19,7 +19,7 @@
 | 1 | Fundação SaaS (auth, créditos, storage) | Incluída |
 | 2 | Prompts 3 camadas + RAG MVP | Incluída |
 | 3 | Chat vendas + HITL + Central de Aprovações | **E2E parcial** |
-| 4 | Agendamentos | Pós-3 (stubs) |
+| 4 | Agendamentos | **Em implementação** |
 | 5 | Multimodal / anexos | Pós-3 (stubs) |
 | 6 | Voz + financeiro/atendimento ativos | Pós-3 (stubs) |
 
@@ -39,14 +39,17 @@
 | Aprovações | `GET /approvals`, `POST /approvals/{id}/approve\|reject` |
 | Billing | `GET /billing/balance`, `/models`, `/usage`, `POST /billing/grant` |
 | Knowledge | `GET /knowledge/docs`, `POST /upload`, `POST /search`, `GET\|PUT /config` |
-| Schedules | stubs Etapa 4 |
+| Schedules | `GET/POST /schedules`, `DELETE /schedules/{id}`, `GET .../runs`, `POST /schedules/process-due` |
 
 ## Stubs Etapas 4–6
 
 ### Etapa 4 — Agendamentos
-- Tabelas: `agent_scheduled_actions`, `agent_scheduled_runs`
-- Rotas: `GET/POST /schedules`, `DELETE /schedules/{id}`, `GET .../runs` (501 / lista vazia)
-- Worker: `app/core/scheduler.py` → `process_due_schedules()`
+- Tabelas: `agent_scheduled_actions`, `agent_scheduled_runs` (já no schema)
+- RPCs: `agent_listar_schedules`, `agent_criar_schedule`, `agent_excluir_schedule`, `agent_listar_schedule_runs`, `agent_process_due_schedules` (service_role)
+- Rotas: `GET/POST /schedules`, `DELETE /schedules/{id}`, `GET .../runs`, `POST /process-due`
+- Worker: loop 30s no lifespan → cria `agent_pending_actions` (HITL) ao vencer `run_at`
+- Payload: `{ tool_name, summary, rpc: {p_*}, args }`
+- Cron recorrente completo: iteração seguinte (MVP desativa após o disparo)
 
 ### Etapa 5 — Multimodal
 - Buckets: `ze-chat-attachments`, `ze-generated-exports`

@@ -7,12 +7,17 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1 import api_router
 from app.core.config import clear_settings_cache, get_settings
+from app.core.scheduler import start_scheduler_worker, stop_scheduler_worker
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     clear_settings_cache()
-    yield
+    start_scheduler_worker()
+    try:
+        yield
+    finally:
+        await stop_scheduler_worker()
 
 
 def create_app() -> FastAPI:
