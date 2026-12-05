@@ -1,0 +1,41 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.v1 import api_router
+from app.core.config import get_settings
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title="Zé Agente Backend",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    origins = {settings.frontend_url.rstrip("/"), "http://localhost:5173", "http://127.0.0.1:5173"}
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(origins),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/health")
+    async def health():
+        return {"ok": True, "env": settings.app_env}
+
+    app.include_router(api_router, prefix=settings.api_prefix)
+    return app
+
+
+app = create_app()

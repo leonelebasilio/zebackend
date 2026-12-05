@@ -1,0 +1,13 @@
+---
+description: Regras de segurança multi-tenant, RBAC, RLS, Central de Aprovações (HITL) e Agendamentos
+globs: ["app/agents/**/*.py", "app/api/**/*.py", "app/core/auth.py", "app/core/scheduler.py"]
+alwaysApply: true
+---
+
+# Segurança, RBAC, Aprovações (HITL) e Agendamentos
+
+1. **Parâmetros proibidos para o LLM:** Nunca exponha `tenant_id`, `user_id`, `role` ou `access_token` como argumentos de tools visíveis ao modelo. Extraia esses valores exclusivamente de `tool_context.state`.
+2. **Propagação de JWT (RLS):** Toda chamada ao Supabase (RPC, pgvector ou Storage) executada em nome de um usuário deve repassar o Bearer JWT original daquele usuário para preservar as políticas de RLS.
+3. **Filtro RBAC antes do LLM:** Carregue na lista de tools do agente apenas as ferramentas permitidas para o cargo (`role`) do usuário autenticado.
+4. **Human-in-the-Loop (Central de Aprovações):** Toda tool de mutação crítica (criar, atualizar, cancelar, importar em lote) não deve executar a escrita diretamente durante o chat. Ela deve registrar uma ação pendente em `agent_pending_actions` (status `pending`) e retornar um resumo estruturado para aprovação no chat ou na Central de Aprovações.
+5. **Agendamentos seguros:** O worker de `agent_scheduled_actions` deve sempre validar permissões do usuário criador e saldo de créditos do tenant antes de executar. Se `requires_approval=True`, o agendamento deve gerar um item em `agent_pending_actions` em vez de executar a mutação automaticamente.

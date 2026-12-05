@@ -1,0 +1,14 @@
+---
+description: Arquitetura padrão do backend Python com FastAPI e Google ADK para o Zé Agente
+globs: ["app/**/*.py"]
+alwaysApply: true
+---
+
+# Arquitetura Google ADK — Zé Agente
+
+1. **Framework obrigatório:** Use exclusivamente `google-adk` (`LlmAgent`, `AgentTool`, `DatabaseSessionService`) e **Pydantic v2** para todos os schemas de entrada e saída de tools.
+2. **Orquestração:** O agente raiz (`ze_orchestrator`) deve delegar para agentes especialistas (`vendas`, `financeiro`, `atendimento`) usando `AgentTool`, permitindo respostas consolidadas de múltiplos domínios.
+3. **Zero SQL solto para negócio:** Nunca escreva queries SQL diretas para ler ou gravar entidades de negócio (produtos, pedidos, clientes). Todas as tools devem chamar as funções/RPCs existentes no Supabase via `app/core/supabase_client.py`.
+4. **Stateless Multi-Tenant:** Nunca armazene estado de tenant, usuário ou sessão em variáveis globais ou singletons em memória. Toda requisição deve resolver o contexto dinamicamente via `ToolContext.state` e `DatabaseSessionService`.
+5. **Isolamento de Domínios:** Cada módulo especialista vive em `app/agents/domains/<modulo>/` com `agent.py`, `prompt.py`, `tools.py` e `schemas.py`. Domínios não devem importar código uns dos outros diretamente.
+6. **Prompts em 3 camadas:** O Prompt Técnico fica fixo em `prompt.py`. O Prompt de Negócio vem do banco (`agent_configs`) e deve ser sempre encapsulado em `<regras_estabelecimento>...</regras_estabelecimento>` com instrução explícita de que nunca pode sobrescrever regras técnicas ou de segurança.

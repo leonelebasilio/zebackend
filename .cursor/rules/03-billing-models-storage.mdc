@@ -1,0 +1,16 @@
+---
+description: Governança de modelos de IA, bilhetagem de tokens/créditos (30 dias) e Supabase Storage
+globs: ["app/**/*.py"]
+alwaysApply: true
+---
+
+# Modelos de IA, Créditos e Supabase Storage
+
+1. **Supabase Storage obrigatório:** Todos os arquivos (Base de Conhecimento, anexos de chat, áudios e relatórios exportados) devem ser armazenados exclusivamente no Supabase Storage nos buckets `ze-knowledge-base`, `ze-chat-attachments` e `ze-generated-exports`, sempre sob o prefixo `{tenant_id}/` e acessados via Signed URLs. Nunca salve arquivos em disco local de forma persistente.
+2. **Governança de Modelos:**
+   - Modelos técnicos (roteamento do orquestrador, extração estruturada de PDF/imagem e embeddings) são definidos pela plataforma em `ai_models_catalog` e nunca alteráveis pelo tenant.
+   - Modelos de negócio podem ser escolhidos pelo admin do tenant apenas entre registros com `is_user_selectable = true`.
+3. **Gatekeeper e Bilhetagem obrigatórios:** Toda execução de agente deve usar:
+   - `before_model_callback`: verifica saldo ativo em `tenant_credit_buckets` (não expirados) e bloqueia se insuficiente.
+   - `after_model_callback`: calcula custo real + margem, debita créditos usando FIFO por `expires_at` mais próximo (validade de 30 dias) e grava registro imutável em `ai_usage_ledger`.
+4. **Resiliência:** Trate erros de API (429/5xx) com retry exponencial (`tenacity`) e nunca retorne stacktraces crus ao frontend.
