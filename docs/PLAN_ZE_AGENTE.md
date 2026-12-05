@@ -10,7 +10,7 @@
 ## Integração
 
 - ERP (vendas/financeiro): FE → `supabase.rpc` direto.
-- Agente/aprovações/créditos/knowledge/schedules: FE → `VITE_BACKEND_URL` + Bearer JWT → FastAPI → RPCs/Storage.
+- Agente/aprovações/créditos/knowledge/schedules/anexos/voz: FE → `VITE_BACKEND_URL` + Bearer JWT → FastAPI → RPCs/Storage.
 
 ## Roadmap
 
@@ -18,18 +18,24 @@
 | --- | --- | --- |
 | 1 | Fundação SaaS (auth, créditos, storage) | Incluída |
 | 2 | Prompts 3 camadas + RAG MVP | Incluída |
-| 3 | Chat vendas + HITL + Central de Aprovações | **E2E parcial** |
-| 4 | Agendamentos | **Em implementação** |
-| 5 | Multimodal / anexos | Pós-3 (stubs) |
-| 6 | Voz + financeiro/atendimento ativos | Pós-3 (stubs) |
+| 3 | Chat vendas + HITL + Central de Aprovações | Incluída (resposta em linguagem natural) |
+| 4 | Agendamentos | Incluída |
+| 5 | Multimodal / anexos | Incluída (upload + prévia) |
+| 6 | Voz + financeiro/atendimento | Incluída (TTS contrato + leituras financeiras) |
 
 ## Critério Etapa 3 E2E
 
 1. Login FE com JWT Supabase.
-2. Chat: leitura via RPC (ex.: listar pedidos).
+2. Chat: leitura via RPC (ex.: listar pedidos) → resposta **em português**, nunca JSON bruto na bolha.
 3. Mutação → `agent_pending_actions` + card/Central.
-4. Aprovar → RPC executada; telas de vendas atualizam.
+4. Aprovar → RPC executada; telas de vendas atualizam (`ze:mutation`).
 5. Créditos debitados / bloqueio se saldo zero.
+
+### Contrato de chat (importante)
+
+- SSE: `status` | `token` (texto natural) | `pending_action` | `tool_result` (interno) | `done` | `error`
+- O FE **não** renderiza `tool_result` / JSON de tools; só `token` + cards de pending.
+- Narração Gemini após tools é **parte do plano**, não um desvio.
 
 ## API (`/api/v1`)
 
@@ -39,33 +45,33 @@
 | Aprovações | `GET /approvals`, `POST /approvals/{id}/approve\|reject` |
 | Billing | `GET /billing/balance`, `/models`, `/usage`, `POST /billing/grant` |
 | Knowledge | `GET /knowledge/docs`, `POST /upload`, `POST /search`, `GET\|PUT /config` |
-| Schedules | `GET/POST /schedules`, `DELETE /schedules/{id}`, `GET .../runs`, `POST /schedules/process-due` |
+| Schedules | `GET/POST /schedules`, `DELETE /schedules/{id}`, `GET .../runs`, `POST /process-due` |
+| Attachments | `POST /attachments/upload` |
+| Voice | `GET /voice/status`, `POST /voice/tts`, `POST /voice/live/session` |
 
-## Stubs Etapas 4–6
+## Etapas 4–6 (detalhe)
 
 ### Etapa 4 — Agendamentos
-- Tabelas: `agent_scheduled_actions`, `agent_scheduled_runs` (já no schema)
-- RPCs: `agent_listar_schedules`, `agent_criar_schedule`, `agent_excluir_schedule`, `agent_listar_schedule_runs`, `agent_process_due_schedules` (service_role)
-- Rotas: `GET/POST /schedules`, `DELETE /schedules/{id}`, `GET .../runs`, `POST /process-due`
-- Worker: loop 30s no lifespan → cria `agent_pending_actions` (HITL) ao vencer `run_at`
-- Payload: `{ tool_name, summary, rpc: {p_*}, args }`
-- Cron recorrente completo: iteração seguinte (MVP desativa após o disparo)
+- RPCs + worker 30s → pending HITL ao vencer `run_at`
+- FE: `/app/agente/agendamentos`
 
 ### Etapa 5 — Multimodal
-- Buckets: `ze-chat-attachments`, `ze-generated-exports`
-- Contrato futuro: upload assinado → extração PDF/foto → `agent_pending_actions` de importação
+- Bucket `ze-chat-attachments`
+- Upload via BE (service_role) + prévia (texto/imagem) no chat
+- Importação estruturada completa (PDF→itens) evolui sobre este contrato
 
 ### Etapa 6 — Voz + módulos
-- Domínios stub: `app/agents/domains/financeiro`, `atendimento` (`status: stub`)
-- Gemini Live / TTS: ativar após E2E vendas
+- Financeiro: tools de leitura (painel, fluxo, DRE, títulos)
+- Atendimento: contrato ativo, sem tools de fila ainda
+- Voz: contrato TTS/Live (`audio_url` null até Gemini Live)
 
 ## Domínios
 
-- **vendas** (ativo): tools de leitura imediata + mutações HITL espelhando `src/api/vendas.ts`
-- **financeiro / atendimento**: bundles stub prontos para ativação
+- **vendas** (ativo): leitura + mutações HITL
+- **financeiro** (ativo leitura): roteado por palavras-chave no chat
+- **atendimento** (contrato): explica estado do módulo
 
 ## Modelos (padrão)
 
-- **Default custo-benefício:** `gemini-4-hydrogen` (Gemini 4 Hydrogen) — recomendado para agentes.
-- Alternativas de chat selecionáveis: `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`.
-- Catálogo também inclui embedding, decision, live/transcribe, imagem/vídeo/música (não selecionáveis no chat; etapas 2/5/6).
+- **Default:** `gemini-4-hydrogen`
+- Alternativas: Neon, Carbon, Flash-Lite, etc.

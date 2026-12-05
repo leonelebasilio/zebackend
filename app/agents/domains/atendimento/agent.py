@@ -1,4 +1,4 @@
-"""Stub Etapa 6 — domínio atendimento."""
+"""Domínio atendimento — Etapa 6 (contrato ativo, fila ainda em construção)."""
 
 from app.agents.domains.atendimento.prompt import compose_prompt
 
@@ -8,5 +8,5 @@ def build_atendimento_agent_bundle(business_rules: str | None = None) -> dict:
         "domain": "atendimento",
         "system_prompt": compose_prompt(business_rules),
         "tools": [],
-        "status": "stub",
+        "status": "active_contract",
     }

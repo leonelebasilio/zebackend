@@ -10,12 +10,42 @@ from uuid import uuid4
 
 from app.agents.callbacks.billing import after_model_callback, before_model_callback
 from app.agents.callbacks.security import filter_tools_for_role
+from app.agents.domains.atendimento.agent import build_atendimento_agent_bundle
+from app.agents.domains.financeiro.agent import build_financeiro_agent_bundle
+from app.agents.domains.financeiro.tools import FINANCEIRO_TOOL_DEFS, run_financeiro_tool
 from app.agents.domains.vendas.agent import build_vendas_agent_bundle
 from app.agents.domains.vendas.tools import VENDAS_TOOL_DEFS, run_vendas_tool
 from app.core.config import get_settings
 from app.core.supabase_client import SupabaseUserClient
 
 logger = logging.getLogger(__name__)
+
+
+def _detect_domain(message: str, requested: str | None) -> str:
+    req = (requested or "vendas").strip().lower()
+    if req in {"financeiro", "atendimento", "vendas"} and req != "auto":
+        # Se o FE mandar domínio explícito diferente de vendas, respeita.
+        if req != "vendas":
+            return req
+    lower = (message or "").lower()
+    if any(
+        w in lower
+        for w in (
+            "financeiro",
+            "fluxo de caixa",
+            "fluxo caixa",
+            " dre",
+            "dre ",
+            "a receber",
+            "a pagar",
+            "título",
+            "titulo",
+        )
+    ):
+        return "financeiro"
+    if any(w in lower for w in ("whatsapp", "instagram", "atendimento", "fila de conversa")):
+        return "atendimento"
+    return "vendas"
 
 
 async def _load_agent_config(access_token: str, domain: str) -> dict[str, Any]:
@@ -287,12 +317,32 @@ async def stream_chat_turn(
             },
         }
 
-    cfg = await _load_agent_config(access_token, domain)
+    resolved_domain = _detect_domain(message, domain)
+    cfg = await _load_agent_config(access_token, resolved_domain)
     rules = cfg.get("business_rules") or None
     model_code = (cfg.get("model_code") or settings.agente_modelo or "gemini-4-hydrogen").strip()
-    bundle = build_vendas_agent_bundle(rules)
-    allowed_names = filter_tools_for_role(role, [t["name"] for t in VENDAS_TOOL_DEFS])
-    tools = [t for t in VENDAS_TOOL_DEFS if t["name"] in allowed_names]
+
+    if resolved_domain == "financeiro":
+        bundle = build_financeiro_agent_bundle(rules)
+        tool_defs = FINANCEIRO_TOOL_DEFS
+    elif resolved_domain == "atendimento":
+        bundle = build_atendimento_agent_bundle(rules)
+        tool_defs = []
+    else:
+        bundle = build_vendas_agent_bundle(rules)
+        tool_defs = VENDAS_TOOL_DEFS
+
+    yield {"event": "status", "data": {"text": f"Domínio: {resolved_domain}"}}
+
+    if resolved_domain == "atendimento":
+        # Sem tools: responde só com o prompt (Gemini ou texto fixo).
+        pass
+
+    allowed_names = filter_tools_for_role(role, [t["name"] for t in tool_defs]) if tool_defs else []
+    # Financeiro: leituras liberadas para todos os papéis do módulo agente
+    if resolved_domain == "financeiro":
+        allowed_names = [t["name"] for t in tool_defs]
+    tools = [t for t in tool_defs if t["name"] in allowed_names]
 
     fn_calls: list[dict] = []
     text = ""
@@ -322,14 +372,20 @@ async def stream_chat_turn(
                 "Tente de novo em instantes ou reformule a pergunta."
             )
     else:
-        heuristic = _heuristic_intent(message, empresa_ids)
-        if heuristic and heuristic["name"] in allowed_names:
-            fn_calls = [heuristic]
-        else:
+        if resolved_domain == "atendimento":
             text = (
-                "O Gemini não está configurado no backend (GEMINI_API_KEY). "
-                "Configure a chave e reinicie o uvicorn para conversar livremente."
+                "O módulo de Atendimento (WhatsApp/Instagram em fila única) ainda está em construção. "
+                "Por enquanto use Vendas no chat ou o menu Atendimento quando a fila estiver ativa."
             )
+        else:
+            heuristic = _heuristic_intent(message, empresa_ids)
+            if heuristic and heuristic["name"] in allowed_names:
+                fn_calls = [heuristic]
+            else:
+                text = (
+                    "O Gemini não está configurado no backend (GEMINI_API_KEY). "
+                    "Configure a chave e reinicie o uvicorn para conversar livremente."
+                )
 
     # Resposta direta do modelo (sem tools) — já em linguagem natural
     if text and not fn_calls:
@@ -352,15 +408,23 @@ async def stream_chat_turn(
         yield {"event": "status", "data": {"text": f"Consultando {name}…"}}
 
         try:
-            result = await run_vendas_tool(
-                tool_name=name,
-                args=args,
-                access_token=access_token,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                empresa_ids=empresa_ids,
-                session_id=sid,
-            )
+            if resolved_domain == "financeiro":
+                result = await run_financeiro_tool(
+                    tool_name=name,
+                    args=args,
+                    access_token=access_token,
+                    empresa_ids=empresa_ids,
+                )
+            else:
+                result = await run_vendas_tool(
+                    tool_name=name,
+                    args=args,
+                    access_token=access_token,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    empresa_ids=empresa_ids,
+                    session_id=sid,
+                )
         except Exception as exc:  # noqa: BLE001
             logger.exception("tool %s falhou", name)
             msg = str(getattr(exc, "detail", exc))
@@ -418,7 +482,7 @@ async def stream_chat_turn(
             model_code=model_code,
             input_tokens=inp or 40,
             output_tokens=out or max(len(text) // 4, 20),
-            agent_domain=domain,
+            agent_domain=resolved_domain,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("billing after: %s", exc)
@@ -431,5 +495,6 @@ async def stream_chat_turn(
             "pending_actions": pending_cards,
             "billing": billing,
             "tools_run": [t["tool"] for t in tool_outputs],
+            "domain": resolved_domain,
         },
     }
