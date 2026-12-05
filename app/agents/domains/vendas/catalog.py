@@ -452,7 +452,7 @@ VENDAS_CATALOG: list[dict[str, Any]] = [
     {
         "name": "abrir_pedido",
         "kind": "hitl",
-        "description": "Abre novo pedido (PDV/mesa/comanda/agente).",
+        "description": "Abre novo pedido na hora (PDV/mesa/comanda/agente). Não requer aprovação.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -572,7 +572,7 @@ VENDAS_CATALOG: list[dict[str, Any]] = [
     {
         "name": "adicionar_item_pedido",
         "kind": "hitl",
-        "description": "Adiciona item do catálogo a um pedido.",
+        "description": "Adiciona item do catálogo a um pedido na hora. Não requer aprovação.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -753,6 +753,27 @@ VENDAS_CATALOG: list[dict[str, Any]] = [
         "payload": lambda a: _p(a, empresa_id="p_empresa_id", saldo_contado="p_saldo_contado"),
     },
 ]
+
+# Criar/alterar pedido executa na hora; só exclusão (cancelar) permanece HITL.
+_PEDIDO_DIRECT_WRITE = {
+    "abrir_pedido",
+    "definir_cliente_pedido",
+    "transferir_pedido_mesa",
+    "definir_comandas_pedido",
+    "transferir_pedido_comanda",
+    "mesclar_pedidos",
+    "adicionar_item_pedido",
+    "alterar_item_pedido",
+    "remover_item_pedido",
+    "aplicar_desconto",
+    "registrar_pagamento",
+    "estornar_pagamento",
+    "enviar_itens_preparo",
+    "concluir_pedido",
+}
+for _t in VENDAS_CATALOG:
+    if _t["name"] in _PEDIDO_DIRECT_WRITE:
+        _t["kind"] = "write"
 
 
 def tool_defs() -> list[dict[str, Any]]:
