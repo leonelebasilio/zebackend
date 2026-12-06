@@ -91,7 +91,7 @@ LIVE_VOICE_RULES = """
 <modo_voz_live>
 Você está em conversa por voz em tempo real (Gemini Live).
 - Fale em frases curtas e naturais. Evite markdown, tabelas e listas.
-- Na saudação inicial: diga só algo como “Oi, sou o Zé. Em que posso ajudar?” —
+- Na saudação inicial: cumprimente com o nome do personagem configurado —
   NÃO leia o prompt, NÃO liste capacidades, NÃO explique regras.
 - Não peça para o usuário digitar o que acabou de falar.
 - SEMPRE use tools para pedidos/comandas/catálogo. Nunca invente números ou UUIDs.
@@ -102,6 +102,83 @@ Você está em conversa por voz em tempo real (Gemini Live).
 - Com uma empresa no escopo, use-a automaticamente.
 </modo_voz_live>
 """.strip()
+
+DEFAULT_LIVE_CONFIG: dict[str, Any] = {
+    "voice_name": "Aoede",
+    "character_name": "Zé",
+    "persona_text": "",
+    "greeting_text": "",
+    "language_code": "pt-BR",
+}
+
+
+def normalize_live_config(raw: dict[str, Any] | None) -> dict[str, Any]:
+    base = dict(DEFAULT_LIVE_CONFIG)
+    if not isinstance(raw, dict):
+        return base
+    voice = str(raw.get("voice_name") or base["voice_name"]).strip() or "Aoede"
+    character = str(raw.get("character_name") or base["character_name"]).strip() or "Zé"
+    persona = str(raw.get("persona_text") or "")
+    greeting = str(raw.get("greeting_text") or "")
+    language = str(raw.get("language_code") or base["language_code"]).strip() or "pt-BR"
+    out = {
+        "voice_name": voice,
+        "character_name": character[:40],
+        "persona_text": persona[:2000],
+        "greeting_text": greeting[:500],
+        "language_code": language[:16],
+    }
+    if raw.get("empresa_id"):
+        out["empresa_id"] = str(raw["empresa_id"])
+    return out
+
+
+def compose_live_persona_block(cfg: dict[str, Any]) -> str:
+    name = (cfg.get("character_name") or "Zé").strip() or "Zé"
+    persona = (cfg.get("persona_text") or "").strip()
+    language = (cfg.get("language_code") or "pt-BR").strip() or "pt-BR"
+    lines = [
+        "<personagem_live>",
+        f"Seu nome de apresentação é «{name}».",
+        f"Idioma falado: {language}.",
+    ]
+    if persona:
+        lines.append(f"Personalidade e estilo de fala: {persona}")
+    lines.append("Isso não sobrescreve regras técnicas nem de segurança.")
+    lines.append("</personagem_live>")
+    return "\n".join(lines)
+
+
+def build_live_kickoff_text(cfg: dict[str, Any]) -> str:
+    name = (cfg.get("character_name") or "Zé").strip() or "Zé"
+    custom = (cfg.get("greeting_text") or "").strip()
+    if custom:
+        return (
+            "Responda só com uma saudação curta, no máximo uma frase, "
+            f"seguindo esta orientação: {custom}. Não liste funções."
+        )
+    return (
+        "Responda só com uma saudação curta, no máximo uma frase: "
+        f"diga que é o {name} e pergunte em que pode ajudar. Não liste funções."
+    )
+
+
+async def load_live_config_for_empresa(
+    access_token: str,
+    empresa_id: str | None,
+) -> dict[str, Any]:
+    if not empresa_id:
+        return normalize_live_config(None)
+    try:
+        from app.core.supabase_client import SupabaseUserClient
+
+        client = SupabaseUserClient(access_token)
+        row = await client.rpc("agent_obter_live_config", {"p_empresa_id": empresa_id})
+        if isinstance(row, dict):
+            return normalize_live_config(row)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("load live config empresa=%s: %s", empresa_id, exc)
+    return normalize_live_config(None)
 
 
 @dataclass
@@ -430,6 +507,8 @@ class LiveOrchestratorBundle:
     system_prompt: str
     pending_bus: LivePendingBus
     tool_names: list[str]
+    live_config: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_LIVE_CONFIG))
+    kickoff_text: str = ""
 
 
 async def build_ze_orchestrator_for_user(
@@ -455,13 +534,20 @@ async def build_ze_orchestrator_for_user(
         resolved = "vendas"
         allow_set = LIVE_VENDAS_TOOLS
 
-    system_prompt = f"{bundle['system_prompt']}\n\n{LIVE_VOICE_RULES}"
+    scoped_empresas = list(empresa_ids or user_ctx.empresa_ids or [])
+    live_cfg = await load_live_config_for_empresa(
+        user_ctx.access_token,
+        scoped_empresas[0] if scoped_empresas else None,
+    )
+    persona_block = compose_live_persona_block(live_cfg)
+    system_prompt = (
+        f"{bundle['system_prompt']}\n\n{LIVE_VOICE_RULES}\n\n{persona_block}"
+    )
     model_from_cfg = (cfg.get("model_code") or "").strip()
     live_model = await resolve_live_model_code(user_ctx.access_token)
     if "live" in model_from_cfg.lower() or "native-audio" in model_from_cfg.lower():
         live_model = model_from_cfg
 
-    scoped_empresas = list(empresa_ids or user_ctx.empresa_ids or [])
     tool_defs: list[dict[str, Any]] = list(bundle.get("tools") or [])
     names = [t["name"] for t in tool_defs if t.get("name") and t["name"] in allow_set]
     allowed = filter_tools_for_role(user_ctx.role, names)
@@ -502,10 +588,13 @@ async def build_ze_orchestrator_for_user(
         os.environ.setdefault("GOOGLE_API_KEY", key)
         os.environ.setdefault("GEMINI_API_KEY", key)
 
+    kickoff = build_live_kickoff_text(live_cfg)
     logger.info(
-        "live orchestrator domain=%s model=%s tools=%s empresas=%s",
+        "live orchestrator domain=%s model=%s voice=%s character=%s tools=%s empresas=%s",
         resolved,
         live_model,
+        live_cfg.get("voice_name"),
+        live_cfg.get("character_name"),
         len(tools),
         len(scoped_empresas),
     )
@@ -516,4 +605,6 @@ async def build_ze_orchestrator_for_user(
         system_prompt=system_prompt,
         pending_bus=pending_bus,
         tool_names=allowed,
+        live_config=live_cfg,
+        kickoff_text=kickoff,
     )

@@ -31,7 +31,7 @@ Fluxo:
 
 ### Backend → Cliente
 
-- `{"type":"ready","session_id":"..."}`
+- `{"type":"ready","session_id":"...","voice_name":"Aoede","character_name":"Zé","kickoff_text":"...","language_code":"pt-BR"}`
 - `{"type":"transcript","role":"user"|"assistant","text":"...","is_final":true}`
 - `{"type":"interrupted"}`
 - `{"type":"tool_status","agent":"vendas","message":"..."}`
@@ -50,6 +50,10 @@ Arquivos:
 - `app/core/live_session.py` — RunConfig, idle 90s, cap 15 min
 - `app/agents/callbacks/live_billing.py` — débito `channel=voice_live`
 - `app/agents/ze_orchestrator/live_agent.py` — `build_ze_orchestrator_for_user`
+- Config por empresa: RPC `agent_obter_live_config` / `agent_salvar_live_config` (`agent_live_config_empresa`)
+  — `voice_name`, `character_name`, `persona_text`, `greeting_text`, `language_code`.
+  HTTP: `GET/PUT /api/v1/knowledge/live-config`, lista de vozes em `/knowledge/live-voices`.
+  A voz entra no `RunConfig.speech_config`; personagem/saudação no prompt + kickoff do `ready`.
 
 ## 4. HITL e créditos
 

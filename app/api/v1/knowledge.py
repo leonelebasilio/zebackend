@@ -26,6 +26,15 @@ class ConfigIn(BaseModel):
     model_code: str | None = None
 
 
+class LiveConfigIn(BaseModel):
+    empresa_id: str
+    voice_name: str = "Aoede"
+    character_name: str = "Zé"
+    persona_text: str = ""
+    greeting_text: str = ""
+    language_code: str = "pt-BR"
+
+
 @router.get("/docs")
 async def list_docs(ctx: UserContext = Depends(require_tenant), domain: str | None = None) -> list[dict[str, Any]]:
     client = SupabaseUserClient(ctx.access_token)
@@ -93,5 +102,63 @@ async def upsert_config(body: ConfigIn, ctx: UserContext = Depends(require_tenan
             "p_domain": body.domain,
             "p_business_rules": body.business_rules,
             "p_model_code": body.model_code,
+        },
+    )
+
+
+LIVE_VOICES = [
+    {"code": "Aoede", "label": "Aoede (feminina, clara)"},
+    {"code": "Kore", "label": "Kore (feminina, firme)"},
+    {"code": "Leda", "label": "Leda (feminina, suave)"},
+    {"code": "Zephyr", "label": "Zephyr (feminina, leve)"},
+    {"code": "Puck", "label": "Puck (masculina, animada)"},
+    {"code": "Charon", "label": "Charon (masculina, grave)"},
+    {"code": "Fenrir", "label": "Fenrir (masculina, forte)"},
+    {"code": "Orus", "label": "Orus (masculina, neutra)"},
+    {"code": "Achernar", "label": "Achernar"},
+    {"code": "Enceladus", "label": "Enceladus"},
+    {"code": "Iapetus", "label": "Iapetus"},
+    {"code": "Umbriel", "label": "Umbriel"},
+]
+
+
+@router.get("/live-voices")
+async def list_live_voices(ctx: UserContext = Depends(require_tenant)) -> list[dict[str, str]]:
+    _ = ctx
+    return LIVE_VOICES
+
+
+@router.get("/live-config")
+async def get_live_config(
+    empresa_id: str,
+    ctx: UserContext = Depends(require_tenant),
+) -> dict[str, Any]:
+    client = SupabaseUserClient(ctx.access_token)
+    cfg = await client.rpc("agent_obter_live_config", {"p_empresa_id": empresa_id})
+    return cfg if isinstance(cfg, dict) else {
+        "empresa_id": empresa_id,
+        "voice_name": "Aoede",
+        "character_name": "Zé",
+        "persona_text": "",
+        "greeting_text": "",
+        "language_code": "pt-BR",
+    }
+
+
+@router.put("/live-config")
+async def upsert_live_config(
+    body: LiveConfigIn,
+    ctx: UserContext = Depends(require_tenant),
+) -> dict[str, Any]:
+    client = SupabaseUserClient(ctx.access_token)
+    return await client.rpc(
+        "agent_salvar_live_config",
+        {
+            "p_empresa_id": body.empresa_id,
+            "p_voice_name": body.voice_name,
+            "p_character_name": body.character_name,
+            "p_persona_text": body.persona_text,
+            "p_greeting_text": body.greeting_text,
+            "p_language_code": body.language_code,
         },
     )

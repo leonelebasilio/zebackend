@@ -241,7 +241,9 @@ async def voice_live_endpoint(websocket: WebSocket) -> None:
             except Exception:  # noqa: BLE001
                 pass
 
-        run_config = build_live_run_config()
+        live_cfg = bundle.live_config or {}
+        voice_name = str(live_cfg.get("voice_name") or "Aoede")
+        run_config = build_live_run_config(voice_name=voice_name)
         live_queue = LiveRequestQueue()
         await websocket.send_json(
             {
@@ -257,6 +259,10 @@ async def voice_live_endpoint(websocket: WebSocket) -> None:
                 "model": live_model_id,
                 "tools": len(bundle.tool_names),
                 "empresas": len(empresa_ids),
+                "voice_name": voice_name,
+                "character_name": live_cfg.get("character_name") or "Zé",
+                "kickoff_text": bundle.kickoff_text,
+                "language_code": live_cfg.get("language_code") or "pt-BR",
             }
         )
         guard.touch()
