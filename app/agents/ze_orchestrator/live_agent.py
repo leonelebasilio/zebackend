@@ -15,6 +15,7 @@ from app.agents.callbacks.security import filter_tools_for_role
 from app.agents.domains.financeiro.agent import build_financeiro_agent_bundle
 from app.agents.domains.financeiro.tools import run_financeiro_tool
 from app.agents.domains.vendas.agent import build_vendas_agent_bundle
+from app.agents.domains.vendas.catalog import by_name as vendas_tool_by_name
 from app.agents.domains.vendas.tools import run_vendas_tool
 from app.agents.ze_orchestrator.agent import _load_agent_config
 from app.core.adk_live_patch import apply_adk_live_audio_protocol_patch
@@ -423,6 +424,10 @@ class CatalogRpcTool(BaseTool):
                     "message": "Pronto — montando a resposta…",
                 }
             )
+            if self._domain == "vendas":
+                meta = vendas_tool_by_name(self.name)
+                if meta and meta.get("kind") == "write":
+                    self._pending_bus.push({"type": "mutation", "entity": "vendas"})
 
         data = result.data
         summary = _voice_summary(self.name, data)

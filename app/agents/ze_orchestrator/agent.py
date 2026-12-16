@@ -1185,5 +1185,7 @@ async def stream_chat_turn(
             "billing": billing,
             "tools_run": [t["tool"] for t in tool_outputs],
             "domain": resolved_domain,
+            "mutated": wrote_ok,
+            "entities": [resolved_domain] if wrote_ok else [],
         },
     }
