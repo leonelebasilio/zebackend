@@ -1,0 +1,14 @@
+---
+description: Paridade tools do Agente com RPCs do frontend e tools exclusivas do Agente
+globs: ["app/agents/**/*.py"]
+alwaysApply: true
+---
+
+# Paridade tools ↔ frontend + tools só do Agente
+
+1. **Espelho do FE:** Cada RPC de domínio chamada pelo frontend (`src/api/*.ts` no zefrontend) deve existir como tool no `catalog.py` do domínio correspondente, com parâmetros essenciais alinhados.
+2. **Exceções** documentadas no PR (ex.: RPCs só de super-admin).
+3. **Tools só do Agente são desejáveis** quando o FE não cobre o caso: `buscar_base_conhecimento`, `gerar_relatorio_vendas`, `gerar_proposta_comercial` e similares. Elas podem orquestrar várias RPCs e/ou gravar em Storage; não inventam SQL de negócio.
+4. **Kinds:** `read` | `write` | `hitl` | `agent`. Use `agent` para tools sem RPC única (artifacts, orquestrações).
+5. **Artifacts:** HTML/PDF gerados vão para o bucket `ze-generated-exports` sob `{tenant_id}/…`. Retorne metadados (`filename`, `path`, `signed_url`, `title`) e emita evento SSE `artifact`. Não embuta o HTML no histórico da sessão.
+6. Novo write no FE → atualizar catálogo + HITL/`write` na mesma entrega.

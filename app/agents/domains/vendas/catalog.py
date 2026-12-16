@@ -212,6 +212,59 @@ VENDAS_CATALOG: list[dict[str, Any]] = [
         },
         "payload": lambda a: {"p_consulta": a.get("consulta", ""), "p_dominio": a.get("dominio", "vendas")},
     },
+    # ----- tools só do Agente (artifacts / exportáveis) -----
+    {
+        "name": "gerar_relatorio_vendas",
+        "kind": "agent",
+        "description": (
+            "Gera relatório HTML exportável de vendas (KPIs do período) e salva como artifact. "
+            "Use quando o usuário pedir relatório, fechamento, demonstrativo ou exportar resumo. "
+            "Não invente números — usa resumo_vendas."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "periodo": {
+                    "type": "string",
+                    "description": "hoje | semana | mes | custom",
+                },
+                "inicio": {"type": "string"},
+                "fim": {"type": "string"},
+                "empresa_id": {"type": "string"},
+                "titulo": {"type": "string"},
+            },
+        },
+        "payload": lambda a: a,
+    },
+    {
+        "name": "gerar_proposta_comercial",
+        "kind": "agent",
+        "description": (
+            "Gera proposta comercial HTML exportável (itens, totais) e salva como artifact. "
+            "Use quando o usuário pedir proposta, orçamento ou documento para enviar ao cliente."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "cliente": {"type": "string"},
+                "validade": {"type": "string"},
+                "resumo_executivo": {"type": "string"},
+                "itens": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "nome": {"type": "string"},
+                            "qtd": {"type": "number"},
+                            "unitario": {"type": "number"},
+                        },
+                    },
+                },
+            },
+            "required": ["cliente", "itens"],
+        },
+        "payload": lambda a: a,
+    },
     # ----- mutações HITL -----
     {
         "name": "salvar_config_vendas",

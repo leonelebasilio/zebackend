@@ -983,6 +983,32 @@ async def stream_chat_turn(
             }
             return
 
+        if getattr(result, "artifact", None):
+            art = result.artifact if isinstance(result.artifact, dict) else {}
+            yield {"event": "artifact", "data": art}
+            yield {
+                "event": "token",
+                "data": {
+                    "text": (
+                        f"{result.message or 'Documento pronto.'} "
+                        "Abra o painel ao lado para visualizar e exportar.\n"
+                    )
+                },
+            }
+            tool_outputs.append(
+                {"tool": name, "data": result.data, "ok": result.ok, "message": result.message}
+            )
+            yield {
+                "event": "tool_result",
+                "data": {
+                    "tool": name,
+                    "ok": result.ok,
+                    "summary": result.message or "Artifact gerado",
+                    "artifact": True,
+                },
+            }
+            return
+
         if name in write_tool_names and result.ok:
             wrote_ok = True
 
