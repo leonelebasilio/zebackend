@@ -351,6 +351,14 @@ async def chat_stream(body: ChatStreamIn, ctx: UserContext = Depends(require_ten
                     str(data.get("action_summary") or "Ação pendente"),
                     {"pending_action": data},
                 )
+            if name == "artifact" and isinstance(data, dict):
+                await _salvar_msg(
+                    client,
+                    sid,
+                    "system",
+                    str(data.get("title") or data.get("filename") or "Documento gerado"),
+                    {"artifact": data},
+                )
             yield f"event: {name}\ndata: {json.dumps(data, default=str, ensure_ascii=False)}\n\n"
             await asyncio.sleep(0)
 

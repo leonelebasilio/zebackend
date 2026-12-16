@@ -274,6 +274,44 @@ async def run_vendas_tool(
     if not args.get("conta_id"):
         args["conta_id"] = tenant_id
 
+    if meta["kind"] == "agent":
+        try:
+            if tool_name == "gerar_relatorio_vendas":
+                from app.agents.artifacts.vendas_reports import gerar_relatorio_vendas
+
+                data = await gerar_relatorio_vendas(
+                    args=args,
+                    access_token=access_token,
+                    tenant_id=tenant_id,
+                    empresa_ids=empresa_ids,
+                    session_id=session_id,
+                )
+                art = data.get("artifact") if isinstance(data, dict) else None
+                return ToolResult(
+                    ok=True,
+                    data=data,
+                    artifact=art if isinstance(art, dict) else None,
+                    message=f"Relatório pronto: {(art or {}).get('title') or 'vendas'}",
+                )
+            if tool_name == "gerar_proposta_comercial":
+                from app.agents.artifacts.vendas_reports import gerar_proposta_comercial
+
+                data = await gerar_proposta_comercial(
+                    args=args,
+                    tenant_id=tenant_id,
+                    session_id=session_id,
+                )
+                art = data.get("artifact") if isinstance(data, dict) else None
+                return ToolResult(
+                    ok=True,
+                    data=data,
+                    artifact=art if isinstance(art, dict) else None,
+                    message=f"Proposta pronta: {(art or {}).get('title') or 'comercial'}",
+                )
+            return ToolResult(ok=False, message=f"Tool de agente sem handler: {tool_name}")
+        except Exception as exc:  # noqa: BLE001
+            return ToolResult(ok=False, message=str(getattr(exc, "detail", exc)))
+
     payload = build_payload(tool_name, args)
 
     if tool_name in hitl_tool_names() or meta["kind"] == "hitl":

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>{{ titulo }}</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; color: #1f2937; padding: 32px; max-width: 900px; margin: 0 auto; }
+    .header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #2563eb; padding-bottom: 12px; gap: 16px; }
+    h1 { font-size: 1.5rem; margin: 0; }
+    .meta { color: #6b7280; font-size: 0.875rem; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 24px 0; }
+    .kpi { border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; }
+    .kpi .label { font-size: 0.75rem; color: #6b7280; }
+    .kpi .value { font-size: 1.25rem; font-weight: 700; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.875rem; }
+    th, td { border-bottom: 1px solid #e5e7eb; padding: 8px 10px; text-align: left; }
+    th { font-size: 0.75rem; text-transform: uppercase; color: #6b7280; }
+    h2 { font-size: 1rem; margin: 28px 0 8px; }
+    .footer { margin-top: 32px; font-size: 0.75rem; color: #9ca3af; }
+    @media print { body { padding: 0; } .kpi { break-inside: avoid; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>{{ titulo }}</h1>
+      <p class="meta">{{ empresa_label }} · Período {{ periodo_label }}</p>
+    </div>
+    <div class="meta">Gerado em {{ gerado_em }}</div>
+  </div>
+
+  <div class="kpis">
+    {% for kpi in kpis %}
+    <div class="kpi">
+      <div class="label">{{ kpi.label }}</div>
+      <div class="value">{{ kpi.value }}</div>
+    </div>
+    {% endfor %}
+  </div>
+
+  {% if metodos %}
+  <h2>Formas de pagamento</h2>
+  <table>
+    <thead><tr><th>Método</th><th>Total</th></tr></thead>
+    <tbody>
+      {% for m in metodos %}
+      <tr><td>{{ m.label }}</td><td>{{ m.value }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  {% if top_itens %}
+  <h2>Itens em destaque</h2>
+  <table>
+    <thead><tr><th>Item</th><th>Qtd / Total</th></tr></thead>
+    <tbody>
+      {% for it in top_itens %}
+      <tr><td>{{ it.label }}</td><td>{{ it.value }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  <p class="footer">Documento gerado pelo Zé Agente · exportável (HTML / impressão PDF)</p>
+</body>
+</html>

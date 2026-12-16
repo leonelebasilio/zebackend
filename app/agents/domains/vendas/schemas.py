@@ -67,4 +67,5 @@ class ToolResult(BaseModel):
     ok: bool = True
     data: Any = None
     pending_action: dict[str, Any] | None = None
+    artifact: dict[str, Any] | None = None
     message: str | None = None
