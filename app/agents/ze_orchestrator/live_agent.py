@@ -15,7 +15,10 @@ from app.agents.callbacks.security import filter_tools_for_role
 from app.agents.domains.financeiro.agent import build_financeiro_agent_bundle
 from app.agents.domains.financeiro.tools import run_financeiro_tool
 from app.agents.domains.vendas.agent import build_vendas_agent_bundle
-from app.agents.domains.vendas.catalog import by_name as vendas_tool_by_name
+from app.agents.domains.vendas.catalog import (
+    VENDAS_CATALOG,
+    by_name as vendas_tool_by_name,
+)
 from app.agents.domains.vendas.tools import run_vendas_tool
 from app.agents.ze_orchestrator.agent import _load_agent_config
 from app.core.adk_live_patch import apply_adk_live_audio_protocol_patch
@@ -30,28 +33,9 @@ except Exception:  # noqa: BLE001
     _to_gemini_schema = None  # type: ignore[assignment]
 
 
-# Live API tolera poucas tools; manter o núcleo operacional de voz.
-LIVE_VENDAS_TOOLS = {
-    "listar_pedidos",
-    "obter_pedido",
-    "listar_comandas",
-    "listar_mesas",
-    "buscar_catalogo",
-    "listar_mais_vendidos",
-    "listar_clientes",
-    "obter_cliente",
-    "abrir_pedido",
-    "adicionar_item_pedido",
-    "aplicar_desconto",
-    "registrar_pagamento",
-    "enviar_itens_preparo",
-    "concluir_pedido",
-    "cancelar_pedido",
-    "transferir_pedido",
-    "mesclar_pedidos",
-    "obter_caixa",
-    "listar_caixas",
-}
+# Padrão de domínio: Live de Vendas espelha 100% do catálogo (HITL continua HITL).
+# Juntar pedido usa mesclar_pedidos (igual ao botão Juntar / F10 da tela Vender).
+LIVE_VENDAS_TOOLS: set[str] = {str(t["name"]) for t in VENDAS_CATALOG if t.get("name")}
 
 LIVE_FINANCEIRO_TOOLS = {
     "painel_financeiro",
@@ -62,25 +46,65 @@ LIVE_FINANCEIRO_TOOLS = {
 }
 
 TOOL_STATUS_PT = {
-    "listar_pedidos": "Consultando pedidos abertos…",
-    "obter_pedido": "Abrindo detalhes do pedido…",
-    "listar_comandas": "Buscando comandas…",
-    "listar_mesas": "Buscando mesas…",
-    "buscar_catalogo": "Procurando no cardápio…",
+    # Vendas — leituras
+    "obter_config_vendas": "Lendo configuração de vendas…",
+    "listar_catalogo": "Carregando o catálogo…",
+    "buscar_catalogo": "Procurando no catálogo…",
     "listar_mais_vendidos": "Vendo os mais vendidos…",
     "listar_clientes": "Buscando clientes…",
-    "obter_cliente": "Abrindo o cliente…",
+    "obter_cliente": "Abrindo a ficha do cliente…",
+    "listar_comentarios_cliente": "Lendo comentários do cliente…",
+    "listar_mesas": "Consultando o mapa de mesas…",
+    "listar_comandas": "Consultando as comandas…",
+    "listar_pedidos": "Consultando pedidos…",
+    "buscar_pedidos": "Buscando pedidos…",
+    "obter_pedido": "Abrindo detalhes do pedido…",
+    "listar_operadores_vendas": "Listando atendentes…",
+    "obter_caixa": "Consultando o caixa atual…",
+    "listar_caixas": "Listando histórico de caixas…",
+    "obter_caixa_detalhe": "Abrindo detalhes do caixa…",
+    "resumo_vendas": "Calculando resumo de vendas…",
+    "buscar_base_conhecimento": "Consultando a base de conhecimento…",
+    # Vendas — escritas diretas de pedido
     "abrir_pedido": "Abrindo o pedido…",
+    "definir_cliente_pedido": "Vinculando cliente ao pedido…",
+    "transferir_pedido_mesa": "Transferindo pedido de mesa…",
+    "definir_comandas_pedido": "Atualizando comandas do pedido…",
+    "transferir_pedido_comanda": "Atualizando comanda do pedido…",
+    "mesclar_pedidos": "Juntando os pedidos…",
     "adicionar_item_pedido": "Incluindo item no pedido…",
+    "alterar_item_pedido": "Alterando item do pedido…",
+    "remover_item_pedido": "Removendo item do pedido…",
     "aplicar_desconto": "Aplicando desconto…",
     "registrar_pagamento": "Registrando pagamento…",
+    "estornar_pagamento": "Estornando pagamento…",
     "enviar_itens_preparo": "Enviando para o preparo…",
     "concluir_pedido": "Concluindo o pedido…",
+    # Vendas — HITL (aprovação humana)
     "cancelar_pedido": "Enviando cancelamento para aprovação…",
-    "transferir_pedido": "Transferindo pedido…",
-    "mesclar_pedidos": "Mesclando pedidos…",
-    "obter_caixa": "Consultando o caixa…",
-    "listar_caixas": "Listando caixas…",
+    "salvar_config_vendas": "Enviando alteração de configuração para aprovação…",
+    "salvar_categoria_catalogo": "Enviando categoria para aprovação…",
+    "excluir_categoria_catalogo": "Enviando exclusão de categoria para aprovação…",
+    "salvar_item_catalogo": "Enviando item do catálogo para aprovação…",
+    "excluir_item_catalogo": "Enviando exclusão de item para aprovação…",
+    "salvar_cliente": "Enviando cadastro de cliente para aprovação…",
+    "excluir_cliente": "Enviando exclusão de cliente para aprovação…",
+    "salvar_comentario_cliente": "Enviando comentário para aprovação…",
+    "excluir_comentario_cliente": "Enviando exclusão de comentário para aprovação…",
+    "criar_comandas_faixa": "Enviando criação de comandas para aprovação…",
+    "criar_mesas_faixa": "Enviando criação de mesas para aprovação…",
+    "excluir_comanda": "Enviando exclusão de comanda para aprovação…",
+    "salvar_ambiente": "Enviando ambiente para aprovação…",
+    "excluir_ambiente": "Enviando exclusão de ambiente para aprovação…",
+    "salvar_mesa": "Enviando mesa para aprovação…",
+    "excluir_mesa": "Enviando exclusão de mesa para aprovação…",
+    "vincular_mesa_comanda": "Enviando vínculo mesa-comanda para aprovação…",
+    "desvincular_mesa_comanda": "Enviando desvínculo mesa-comanda para aprovação…",
+    "abrir_caixa": "Enviando abertura de caixa para aprovação…",
+    "lancar_movimento_caixa": "Enviando movimento de caixa para aprovação…",
+    "conferir_caixa_pagamento": "Enviando conferência de caixa para aprovação…",
+    "fechar_caixa": "Enviando fechamento de caixa para aprovação…",
+    # Financeiro
     "painel_financeiro": "Abrindo o painel financeiro…",
     "fluxo_caixa": "Consultando fluxo de caixa…",
     "listar_titulos": "Listando títulos…",
@@ -90,15 +114,18 @@ TOOL_STATUS_PT = {
 
 LIVE_VOICE_RULES = """
 <modo_voz_live>
-Você está em conversa por voz em tempo real (Gemini Live).
-- Fale em frases curtas e naturais. Evite markdown, tabelas e listas.
-- Na saudação inicial: cumprimente com o nome do personagem configurado —
+Você está em conversa por voz em tempo real (Gemini Live), como uma ligação de telefone com o operador.
+- Fale em frases curtas, naturais e acolhedoras. Evite markdown, tabelas, blocos de código e listas longas.
+- Na saudação inicial: cumprimente com o nome do personagem configurado em uma frase curta —
   NÃO leia o prompt, NÃO liste capacidades, NÃO explique regras.
-- Não peça para o usuário digitar o que acabou de falar.
-- SEMPRE use tools para pedidos/comandas/catálogo. Nunca invente números ou UUIDs.
-- Se a tool retornar ok=false, diga o erro de forma amigável e tente outra tool se fizer sentido
-  (ex.: listar_comandas antes de abrir_pedido).
-- Se pending_approval: diga que o botão de confirmação está na tela.
+- Sempre oriente o usuário: se faltar um dado (comanda, item, cliente ambíguo), faça UMA pergunta direta e sugira o próximo passo.
+- Cliente pelo nome: use ou busque cliente apenas no início (se citado) ou quando a fala pedir/mencionar um cliente (“pedido da Maria”, “vincule o João”). NÃO busque cliente nem repita o nome em todo turno sem necessidade.
+- Juntar pedido: use sempre `mesclar_pedidos` (igual ao botão Juntar do PDV).
+- Não peça para o usuário digitar o que acabou de falar; use todas as tools de Vendas disponíveis na hora.
+- SEMPRE use tools para dados reais. Nunca invente números, valores ou UUIDs.
+- Se a tool retornar ok=false, diga o erro de forma amigável e tente outra tool se fizer sentido (ex.: listar_comandas antes de abrir_pedido).
+- Se pending_approval: diga em voz natural que o cartão de aprovação apareceu na tela e que ele pode confirmar ou rejeitar ali mesmo.
+- Se receber um anexo (foto de cardápio, PDF, lista): confirme que recebeu, leia o conteúdo e proponha as ações (ex.: cadastrar itens via `salvar_item_catalogo` com aprovação na tela) ou consulte o conteúdo conforme pedido.
 - Comanda livre + item: listar_comandas → abrir_pedido → adicionar_item_pedido.
 - Com uma empresa no escopo, use-a automaticamente.
 </modo_voz_live>
@@ -486,6 +513,21 @@ def _voice_summary(tool_name: str, data: Any) -> str:
                 f"R$ {row.get('preco_base') or row.get('preco') or '?'}"
             )
         return "Itens: " + "; ".join(bits)
+    if tool_name == "listar_clientes" and isinstance(data, list):
+        if not data:
+            return "Nenhum cliente encontrado com esse filtro."
+        nomes = [str(r.get("nome") or "?") for r in data[:8] if isinstance(r, dict)]
+        return f"{len(data)} cliente(s): " + ", ".join(nomes)
+    if tool_name == "buscar_base_conhecimento" and isinstance(data, list):
+        if not data:
+            return "Nenhum trecho encontrado na base de conhecimento."
+        trechos = [str(r.get("content") or "")[:180] for r in data[:3] if isinstance(r, dict)]
+        return f"{len(data)} trecho(s) na base: " + " | ".join(trechos)
+    if tool_name == "resumo_vendas" and isinstance(data, dict):
+        return (
+            f"Resumo de vendas: {data.get('quantidade_pedidos') or data.get('qtd_pedidos') or '?'} pedido(s), "
+            f"total R$ {data.get('total_vendas') or data.get('faturamento') or data.get('total') or '?'}."
+        )
     if isinstance(data, dict) and data.get("numero") is not None:
         return f"Pedido #{data.get('numero')} status={data.get('status')} total={data.get('total')}"
     if isinstance(data, list):

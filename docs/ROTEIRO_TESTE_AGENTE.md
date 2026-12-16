@@ -1,89 +1,57 @@
-# Roteiro de teste — Zé Agente (fluxo principal)
+# Roteiro de teste — Zé Agente (Padaria · CNPJ 87.598.798/7654-34)
 
-Pré-requisitos: Vite (`:5173`), uvicorn (`:8000`), `.env` com `GEMINI_API_KEY` e Supabase, escopo **Padaria**, usuário com módulo Agente.
+Pré-requisitos: Vite (`:5173`), uvicorn (`:8000`), `.env` com `GEMINI_API_KEY` e Supabase, escopo **Padaria (CNPJ 87.598.798/7654-34)**, usuário com módulo Agente.
 
 ## 0. Saúde
 
 1. `GET http://localhost:8000/health` → `ok: true`, `gemini_configured: true`.
 2. Login no FE → menu **Agente** e **Suporte** visíveis.
 
-## 1. Chat — leitura (linguagem natural)
+## 1. Chat — leitura, orientação e cliente por nome sob demanda
 
 1. Agente → Chat. Escopo = Padaria.
-2. `olá, o que você consegue fazer?` → texto em português (sem JSON).
-3. `quantos pedidos tem aberto agora?` → lista/resumo legível.
-4. `busque no catálogo pão` (ou item da Padaria) → nomes/preços em texto.
-5. `liste clientes` → resposta natural.
-6. Confirme que **não** aparece blob JSON na bolha.
-7. Recarregue a página: a conversa deve reaparecer na lista à esquerda.
-8. **Nova conversa** cria thread limpa; a anterior permanece no histórico.
-9. Hint de anexos visível sob o campo (imagens, PDF, TXT…).
-10. **Falar**: grave → texto transcrito. Com **Voz ligada**, a resposta é lida em áudio.
+2. `olá, tudo bem?` → saudação natural sem listar clientes automaticamente.
+3. `quantos pedidos tem aberto agora?` → resumo legível (sem JSON bruto).
+4. `mostre o resumo de vendas de hoje em gráfico` → resposta com gráfico `ze-chart` renderizado.
+5. `busque a cliente Maria` → `listar_clientes(texto="Maria")` com sugestão do próximo passo.
+6. Histórico à esquerda: confirme título sugerido automaticamente, edite o título inline (`Pencil`), teste busca por título e exclua uma conversa teste (`Trash2` → modal de confirmação de soft delete).
 
-## 2. Chat — mutação HITL
+## 2. Chat — mutação direta vs HITL inline
 
-1. Pegue um UUID de pedido aberto (na resposta ou em Vendas → Pedidos).
-2. `cancele o pedido <uuid> motivo teste agente`.
-3. Deve aparecer card/aviso de **pendente** + item em **Aprovações**.
-4. Em Aprovações → **Aprovar**.
-5. Vendas → Pedidos deve atualizar sozinho (ou após breve refresh) com status cancelado.
-6. Saldo em **Créditos** deve ter debitado turnos.
+1. **Direta (sem HITL):** `abra um pedido na comanda livre e inclua 1 pão de queijo` → executa na hora e atualiza Painel/Mesas/Comandas via `ze:mutation`.
+2. **Juntar pedido:** `junte o pedido #X no pedido #Y` → usa `mesclar_pedidos` (igual botão Juntar / F10 em Vender).
+3. **HITL inline:** `cancele o pedido #X motivo teste` → aparece cartão de aprovação **no próprio chat** com botões **Aprovar agora** e **Rejeitar**.
+4. Clique **Aprovar agora** no chat → status muda para Aprovada e as telas de Vendas atualizam via `ze:mutation`.
 
-## 3. Aprovações — rejeitar
+## 3. Anexos — cardápio → catálogo (HITL) e RAG sob pedido
 
-1. Peça outro cancelamento/desconto.
-2. Em Aprovações → **Rejeitar**.
-3. Pedido permanece inalterado.
+1. No Chat, clique **Anexar** e selecione uma foto de cardápio (`.png`/`.jpg`/`.webp`).
+2. Escreva `cadastre os produtos deste cardápio` e envie → Zé analisa a imagem e propõe `salvar_item_catalogo` (HITL) para aprovação no chat.
+3. Anexe um `.txt`/`.md`/imagem de política interna, marque **Salvar também na base de conhecimento (RAG)** (ou clique **Salvar na base RAG** no cartão do anexo) e pergunte depois sobre o conteúdo → `buscar_base_conhecimento` retorna os trechos indexados.
 
-## 4. Agendamentos
+## 4. Live — experiência de telefone
 
-1. Agente → Agendamentos.
-2. Crie um agendamento com `run_at` daqui a 1–2 minutos (cancelar/concluir pedido de teste).
-3. Aguarde o worker (~30s) **ou** clique **Processar vencidos**.
-4. Surge pending em Aprovações; aprove e confira o pedido.
-
-## 5. Multimodal (anexo)
-
-1. No Chat, **Anexar** um `.txt` com “produto;preco”.
-2. Prévia aparece no chat (trecho do texto).
-3. Anexe uma imagem pequena → thumb/prévia meta.
-
-## 6. Config / Conhecimento / Créditos
-
-1. Config: salve uma regra de negócio curta + modelo Hydrogen.
-2. Conhecimento: envie um `.txt` de política; no chat `o que diz o manual sobre cancelamento?`.
-3. Créditos: confira saldo, modelos selecionáveis e últimos débitos.
-
-## 7. Financeiro no chat (Etapa 6)
-
-1. `como está o fluxo de caixa deste mês?` ou `resumo financeiro do painel`.
-2. Resposta em português com dados (ou erro de permissão/escopo claro).
-
-## 8. Atendimento / Voz (contrato)
-
-1. `como está o módulo de atendimento?` → explica que a fila ainda vem.
-2. `GET /api/v1/voice/status` (Bearer) → `tts: contract_ready`.
-
-## 9. Suporte / Manual
-
-1. Ajuda → Suporte → Manual do Agente.
-2. Confira TOC, tools e links para Chat/Aprovações.
+1. Clique em **Ligar para o Zé** (ícone telefone).
+2. Enquanto toca (`Chamando Zé…`), fale algo antes de atender → microfone NÃO envia áudio prematuro e aparece aviso na tela pedindo para aguardar.
+3. Quando atender e terminar a saudação (`Na linha — pode falar`), teste:
+   - Consultar pedidos/comandas e adicionar item por voz.
+   - Clicar em **Anexar na ligação** e enviar uma foto/arquivo.
+   - Pedir uma ação HITL (ex.: cancelar pedido) → cartão aparece na tela e pode ser aprovado/rejeitado sem sair da ligação.
 
 ## Checklist rápido
 
-| Função | OK? |
-| --- | --- |
-| listar_pedidos | |
-| obter_pedido | |
-| buscar_catalogo | |
-| listar_clientes | |
-| resumo_vendas | |
-| buscar_base_conhecimento | |
-| abrir_pedido (HITL) | |
-| aplicar_desconto (HITL) | |
-| concluir_pedido (HITL) | |
-| cancelar_pedido (HITL) | |
-| agendamento → pending | |
-| anexo prévia | |
-| resumo financeiro / fluxo / DRE | |
-| créditos / config | |
+| Função | Tipo | OK? |
+| --- | --- | --- |
+| `listar_pedidos` / `obter_pedido` / `buscar_pedidos` | read | |
+| `buscar_catalogo` / `listar_mais_vendidos` | read | |
+| `listar_clientes(texto)` (sob demanda) | read | |
+| `resumo_vendas` + bloco `ze-chart` | read | |
+| `buscar_base_conhecimento` (RAG chunks) | read | |
+| `abrir_pedido` / `adicionar_item_pedido` / `definir_cliente_pedido` | write direto | |
+| `mesclar_pedidos` (Juntar) | write direto | |
+| `aplicar_desconto` / `registrar_pagamento` / `concluir_pedido` | write direto | |
+| `cancelar_pedido` / `salvar_item_catalogo` / `salvar_cliente` | HITL (inline + Central) | |
+| Anexo foto cardápio → proposta catálogo | multimodal + HITL | |
+| Anexo → RAG sob pedido (`from-attachment`) | RAG | |
+| Live telefone (ringing, fala antecipada, 55 tools, anexo) | Live | |
+| Renomear / sugerir título / soft-delete sessão | Sessões | |

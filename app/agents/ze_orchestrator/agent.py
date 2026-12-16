@@ -116,8 +116,29 @@ def _heuristic_intent(message: str, empresa_ids: list[str] | None = None) -> dic
     if emp and re.search(r"\b(cat[aá]logo|produtos?|itens?)\b", lower):
         return {"name": "buscar_catalogo", "args": {"empresa_id": emp, "texto": ""}}
 
-    if re.search(r"\b(clientes?)\b", lower):
-        return {"name": "listar_clientes", "args": {"texto": None}}
+    # Cliente sob demanda: só busca quando houver pedido explícito, extraindo o nome se citado.
+    m_cli = re.search(
+        r"\b(?:busc\w*|procur\w*|ach\w*|ficha|dados|detalh\w*|encontr\w*|cham\w*)\s+"
+        r"(?:o\s+|a\s+|do\s+|da\s+)?(?:cliente\s+)?([A-ZÁÀÂÃÉÊÍÓÔÕÚÇa-záàâãéêíóôõúç]{2,}(?:\s+[A-ZÁÀÂÃÉÊÍÓÔÕÚÇa-záàâãéêíóôõúç]{2,})?)",
+        message or "",
+        re.I,
+    )
+    if re.search(r"\bclientes?\b", lower):
+        nome_extraido: str | None = None
+        m_named = re.search(
+            r"\bcliente\s+(?:chamad[oa]\s+)?([A-ZÁÀÂÃÉÊÍÓÔÕÚÇa-záàâãéêíóôõúç]{2,}(?:\s+[A-ZÁÀÂÃÉÊÍÓÔÕÚÇa-záàâãéêíóôõúç]{2,})?)",
+            message or "",
+            re.I,
+        )
+        if m_named:
+            cand = m_named.group(1).strip()
+            if cand.lower() not in {"da", "do", "de", "na", "no", "em", "padaria", "novo", "nova", "lista", "todos"}:
+                nome_extraido = cand
+        elif m_cli:
+            cand = m_cli.group(1).strip()
+            if cand.lower() not in {"cliente", "clientes", "da", "do", "padaria"}:
+                nome_extraido = cand
+        return {"name": "listar_clientes", "args": {"texto": nome_extraido}}
 
     return None
 
@@ -395,6 +416,55 @@ async def _load_chat_history(
     return history[-limit:]
 
 
+async def _load_attachment_parts(
+    tenant_id: str,
+    attachments: list[dict[str, Any]] | None,
+) -> tuple[list[Any], list[str]]:
+    """Carrega anexos do Storage do tenant para passar ao Gemini (imagem/PDF/texto)."""
+    if not attachments or not tenant_id:
+        return [], []
+    from google.genai import types
+    from app.api.v1.attachments import download_attachment_for_tenant
+
+    parts: list[Any] = []
+    notes: list[str] = []
+    for att in attachments[:3]:
+        path = str(att.get("path") or "").strip()
+        filename = str(att.get("filename") or "anexo").strip()
+        mime = str(att.get("mime") or "").strip().lower()
+        rag_info = att.get("rag_indexed")
+        if rag_info:
+            notes.append(
+                f"Anexo «{filename}» já foi indexado na base de conhecimento "
+                f"({rag_info.get('chunks', 0)} trecho(s))."
+            )
+        if not path:
+            continue
+        try:
+            content, detected = await download_attachment_for_tenant(tenant_id, path)
+            final_mime = mime or detected
+            if final_mime.startswith("image/") or final_mime == "application/pdf":
+                parts.append(types.Part.from_bytes(data=content, mime_type=final_mime))
+                notes.append(
+                    f"Anexo multimodal recebido: «{filename}» ({final_mime}, {len(content)} bytes)."
+                )
+            else:
+                try:
+                    decoded = content.decode("utf-8")[:15_000]
+                except UnicodeDecodeError:
+                    decoded = content.decode("latin-1", errors="ignore")[:15_000]
+                parts.append(
+                    types.Part.from_text(
+                        text=f"Conteúdo do anexo «{filename}» ({final_mime}):\n{decoded}"
+                    )
+                )
+                notes.append(f"Anexo de texto recebido: «{filename}».")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("não foi possível carregar anexo %s: %s", path, exc)
+            notes.append(f"Anexo «{filename}» não pôde ser lido do Storage ({exc}).")
+    return parts, notes
+
+
 async def _call_gemini(
     system: str,
     user_message: str,
@@ -404,6 +474,8 @@ async def _call_gemini(
     audio_bytes: bytes | None = None,
     audio_mime: str | None = None,
     history: list[dict[str, str]] | None = None,
+    attachment_parts: list[Any] | None = None,
+    attachment_notes: list[str] | None = None,
 ) -> tuple[str, int, int, list[dict]]:
     settings = get_settings()
     if not settings.gemini_configured:
@@ -448,21 +520,24 @@ async def _call_gemini(
                 "Entenda o pedido e use as tools necessárias. "
                 "Não peça para o usuário digitar de novo o que já foi falado."
             )
-            contents.append(
-                types.Content(
-                    role="user",
-                    parts=[
-                        types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime or "audio/webm"),
-                        types.Part.from_text(text=hint),
-                    ],
-                )
-            )
+            user_parts: list[Any] = [
+                types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime or "audio/webm"),
+            ]
+            if attachment_parts:
+                user_parts.extend(attachment_parts)
+            if attachment_notes:
+                hint = "\n".join(attachment_notes) + "\n\n" + hint
+            user_parts.append(types.Part.from_text(text=hint))
+            contents.append(types.Content(role="user", parts=user_parts))
             timeout_s = 55
         else:
-            contents.append(
-                types.Content(role="user", parts=[types.Part.from_text(text=user_message)])
-            )
-            timeout_s = 35 if history else 25
+            user_parts = list(attachment_parts or [])
+            msg_text = user_message
+            if attachment_notes:
+                msg_text = "\n".join(attachment_notes) + "\n\n" + msg_text
+            user_parts.append(types.Part.from_text(text=msg_text))
+            contents.append(types.Content(role="user", parts=user_parts))
+            timeout_s = 50 if attachment_parts else (35 if history else 25)
 
         def _run():
             return client.models.generate_content(
@@ -576,12 +651,22 @@ async def stream_chat_turn(
     domain: str = "vendas",
     audio_bytes: bytes | None = None,
     audio_mime: str | None = None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Gera eventos SSE: status | token | pending_action | done | error."""
     settings = get_settings()
     sid = session_id or str(uuid4())
     yield {"event": "session", "data": {"session_id": sid}}
-    yield {"event": "status", "data": {"text": "Ouvindo áudio…" if audio_bytes else "Pensando…"}}
+    yield {
+        "event": "status",
+        "data": {
+            "text": (
+                "Analisando anexo…"
+                if attachments
+                else ("Ouvindo áudio…" if audio_bytes else "Pensando…")
+            )
+        },
+    }
 
     try:
         await before_model_callback(access_token)
@@ -661,6 +746,8 @@ async def stream_chat_turn(
         }
     }
 
+    attachment_parts, attachment_notes = await _load_attachment_parts(tenant_id, attachments)
+
     if settings.gemini_configured:
         text, inp, out, fn_calls = await _call_gemini(
             bundle["system_prompt"],
@@ -670,6 +757,8 @@ async def stream_chat_turn(
             audio_bytes=audio_bytes,
             audio_mime=audio_mime,
             history=history,
+            attachment_parts=attachment_parts or None,
+            attachment_notes=attachment_notes or None,
         )
         logger.info(
             "chat gemini model=%s text_len=%s tools=%s audio=%s hist=%s msg=%r",

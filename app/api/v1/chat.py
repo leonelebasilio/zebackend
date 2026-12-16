@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from typing import Any
 from uuid import uuid4
 
@@ -12,13 +13,28 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.agents.ze_orchestrator import stream_chat_turn
+from app.api.v1.knowledge import index_attachment_into_rag
 from app.core.auth import UserContext, require_tenant
+from app.core.config import get_settings
 from app.core.supabase_client import SupabaseUserClient
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 MAX_AUDIO_B64 = 12_000_000
+
+_SAVE_RAG_RE = re.compile(
+    r"\b(base\s+de\s+conhecimento|rag|guard[ae]\w*\s+na\s+base|salv[ae]\w*\s+na\s+base|index[ae]\w*)\b",
+    re.I,
+)
+
+
+class AttachmentRefIn(BaseModel):
+    path: str = Field(min_length=3, max_length=500)
+    filename: str | None = None
+    mime: str | None = None
+    excerpt: str | None = None
+    save_to_rag: bool = False
 
 
 class ChatStreamIn(BaseModel):
@@ -28,11 +44,16 @@ class ChatStreamIn(BaseModel):
     empresa_ids: list[str] | None = None
     audio_base64: str | None = None
     audio_mime: str | None = None
+    attachments: list[AttachmentRefIn] | None = None
 
 
 class SessionCreateIn(BaseModel):
     domain: str = "vendas"
     title: str | None = None
+
+
+class SessionRenameIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
 
 
 class SessionOut(BaseModel):
@@ -57,7 +78,6 @@ async def _ensure_session(client: SupabaseUserClient, session_id: str | None, do
     )
     if isinstance(row, dict) and row.get("id"):
         return row
-    # fallback local se RPC falhar
     return {"id": str(uuid4()), "domain": domain}
 
 
@@ -80,6 +100,62 @@ async def _salvar_msg(
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("falha ao salvar mensagem: %s", exc)
+
+
+def _heuristic_title(messages: list[dict[str, Any]]) -> str:
+    for m in messages:
+        if m.get("role") == "user":
+            raw = str(m.get("content") or "").strip()
+            if not raw or raw.startswith("("):
+                continue
+            clean = re.sub(r"\s+", " ", raw)
+            clean = re.sub(r"[?!.:;]+$", "", clean).strip()
+            words = clean.split(" ")
+            short = " ".join(words[:7]).strip()
+            if len(short) > 56:
+                short = short[:56].rstrip()
+            if short:
+                return short[0].upper() + short[1:]
+    return "Nova conversa"
+
+
+async def _suggest_title_text(messages: list[dict[str, Any]]) -> str:
+    fallback = _heuristic_title(messages)
+    settings = get_settings()
+    if not settings.gemini_configured or not messages:
+        return fallback
+    snippet = "\n".join(
+        f"{m.get('role')}: {str(m.get('content') or '')[:240]}"
+        for m in messages[:6]
+        if m.get("role") in {"user", "assistant"} and str(m.get("content") or "").strip()
+    )
+    if not snippet:
+        return fallback
+    try:
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=settings.gemini_api_key.strip())
+
+        def _run():
+            return client.models.generate_content(
+                model=settings.agente_modelo or "gemini-4-hydrogen",
+                contents=(
+                    "Crie um título curto e claro em português do Brasil (3 a 6 palavras, sem aspas, "
+                    "sem ponto final, sem emoji) que resuma o assunto principal desta conversa de vendas:\n\n"
+                    f"{snippet}"
+                ),
+                config=types.GenerateContentConfig(temperature=0.2, max_output_tokens=40),
+            )
+
+        resp = await asyncio.wait_for(asyncio.to_thread(_run), timeout=12)
+        raw = (getattr(resp, "text", None) or "").strip()
+        raw = raw.splitlines()[0].strip().strip('"\'“”`*.# ')
+        if 3 <= len(raw) <= 72:
+            return raw
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("suggest-title fallback: %s", exc)
+    return fallback
 
 
 @router.post("/sessions", response_model=SessionOut)
@@ -110,6 +186,49 @@ async def list_sessions(
     client = SupabaseUserClient(ctx.access_token)
     rows = await client.rpc("agent_listar_sessoes", {"p_limite": limit})
     return rows if isinstance(rows, list) else []
+
+
+@router.patch("/sessions/{session_id}", response_model=SessionOut)
+async def rename_session(
+    session_id: str,
+    body: SessionRenameIn,
+    ctx: UserContext = Depends(require_tenant),
+) -> SessionOut:
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Informe o título da conversa.")
+    client = SupabaseUserClient(ctx.access_token)
+    row = await client.rpc("agent_renomear_sessao", {"p_id": session_id, "p_title": title})
+    if not isinstance(row, dict) or not row.get("id"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Sessão não encontrada.")
+    return SessionOut(
+        session_id=str(row["id"]),
+        title=row.get("title"),
+        domain=row.get("domain"),
+        created_at=str(row.get("created_at") or "") or None,
+        updated_at=str(row.get("updated_at") or "") or None,
+    )
+
+
+@router.post("/sessions/{session_id}/suggest-title", response_model=SessionOut)
+async def suggest_session_title(
+    session_id: str,
+    ctx: UserContext = Depends(require_tenant),
+) -> SessionOut:
+    client = SupabaseUserClient(ctx.access_token)
+    rows = await client.rpc("agent_listar_mensagens", {"p_session_id": session_id, "p_limite": 12})
+    messages = rows if isinstance(rows, list) else []
+    suggested = await _suggest_title_text(messages)
+    row = await client.rpc("agent_renomear_sessao", {"p_id": session_id, "p_title": suggested})
+    if not isinstance(row, dict) or not row.get("id"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Sessão não encontrada.")
+    return SessionOut(
+        session_id=str(row["id"]),
+        title=row.get("title"),
+        domain=row.get("domain"),
+        created_at=str(row.get("created_at") or "") or None,
+        updated_at=str(row.get("updated_at") or "") or None,
+    )
 
 
 @router.get("/sessions/{session_id}/messages")
@@ -151,23 +270,55 @@ async def chat_stream(body: ChatStreamIn, ctx: UserContext = Depends(require_ten
         if len(audio_bytes) < 200:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Áudio muito curto")
 
+    attachments = [a.model_dump() for a in (body.attachments or [])[:4]]
     message = (body.message or "").strip()
-    if not message and not audio_bytes:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Informe message ou áudio")
+    if not message and not audio_bytes and not attachments:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Informe message, áudio ou anexo")
     if not message and audio_bytes:
         message = "(mensagem de voz)"
+    if not message and attachments:
+        nomes = ", ".join(str(a.get("filename") or "anexo") for a in attachments)
+        message = f"Analise o(s) anexo(s): {nomes}"
 
     async def event_gen():
         sess = await _ensure_session(client, body.session_id, body.domain)
         sid = str(sess["id"])
         yield f"event: session\ndata: {json.dumps({'session_id': sid}, ensure_ascii=False)}\n\n"
-        await _salvar_msg(
-            client,
-            sid,
-            "user",
-            message,
-            {"has_audio": bool(audio_bytes), "audio_mime": audio_mime} if audio_bytes else None,
-        )
+
+        user_meta: dict[str, Any] = {}
+        if audio_bytes:
+            user_meta["has_audio"] = True
+            user_meta["audio_mime"] = audio_mime
+        if attachments:
+            user_meta["attachments"] = [
+                {
+                    "path": a.get("path"),
+                    "filename": a.get("filename"),
+                    "mime": a.get("mime"),
+                    "save_to_rag": bool(a.get("save_to_rag")),
+                }
+                for a in attachments
+            ]
+        await _salvar_msg(client, sid, "user", message, user_meta or None)
+
+        # Indexa anexo no RAG somente se o usuário marcou a opção ou pediu explicitamente na mensagem.
+        wants_rag = bool(_SAVE_RAG_RE.search(message))
+        for att in attachments:
+            if att.get("save_to_rag") or wants_rag:
+                yield f"event: status\ndata: {json.dumps({'text': 'Indexando anexo na base de conhecimento…'}, ensure_ascii=False)}\n\n"
+                try:
+                    rag_res = await index_attachment_into_rag(
+                        access_token=ctx.access_token,
+                        tenant_id=str(ctx.tenant_id or ""),
+                        path=str(att.get("path") or ""),
+                        title=str(att.get("filename") or "Anexo do chat"),
+                        domain=body.domain or "vendas",
+                        filename=att.get("filename"),
+                        mime=att.get("mime"),
+                    )
+                    att["rag_indexed"] = rag_res
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("index_attachment_into_rag falhou: %s", exc)
 
         assistant_parts: list[str] = []
         pending_meta: list[dict[str, Any]] = []
@@ -183,11 +334,11 @@ async def chat_stream(body: ChatStreamIn, ctx: UserContext = Depends(require_ten
             domain=body.domain,
             audio_bytes=audio_bytes,
             audio_mime=audio_mime,
+            attachments=attachments or None,
         ):
             name = evt.get("event", "message")
             data: Any = evt.get("data", {})
             if name == "session":
-                # já emitimos session estável
                 continue
             if name == "token" and isinstance(data, dict) and isinstance(data.get("text"), str):
                 assistant_parts.append(data["text"])

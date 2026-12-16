@@ -70,14 +70,17 @@ VENDAS_CATALOG: list[dict[str, Any]] = [
     {
         "name": "listar_clientes",
         "kind": "read",
-        "description": "Lista ou busca clientes do escopo.",
+        "description": (
+            "Lista ou busca clientes do escopo por nome, telefone, email ou Instagram usando `texto`. "
+            "Chame somente no início se o usuário citar um cliente ou quando a conversa exigir localizar/vincular cliente."
+        ),
         "parameters": {"type": "object", "properties": {"texto": {"type": "string"}, "empresa_ids": {"type": "array", "items": {"type": "string"}}}},
         "payload": lambda a: _p(a, empresa_ids="p_empresa_ids", texto="p_texto"),
     },
     {
         "name": "obter_cliente",
         "kind": "read",
-        "description": "Detalha um cliente pelo UUID.",
+        "description": "Detalha a ficha completa de um cliente pelo UUID (resolva o UUID antes com listar_clientes).",
         "parameters": {"type": "object", "properties": {"cliente_id": {"type": "string"}, "id": {"type": "string"}}, "required": []},
         "payload": lambda a: {"p_id": a.get("cliente_id") or a.get("id") or a.get("p_id")},
     },
@@ -201,7 +204,7 @@ VENDAS_CATALOG: list[dict[str, Any]] = [
     {
         "name": "buscar_base_conhecimento",
         "kind": "read",
-        "description": "Consulta a base de conhecimento (RAG) do tenant.",
+        "description": "Consulta a base de conhecimento (RAG) do estabelecimento para políticas, procedimentos e documentos indexados.",
         "parameters": {
             "type": "object",
             "properties": {"consulta": {"type": "string"}, "dominio": {"type": "string"}},
@@ -269,7 +272,10 @@ VENDAS_CATALOG: list[dict[str, Any]] = [
     {
         "name": "salvar_item_catalogo",
         "kind": "hitl",
-        "description": "Cria/edita produto, serviço ou combo no catálogo.",
+        "description": (
+            "Cria ou edita produto, serviço ou combo no catálogo (requer aprovação humana). "
+            "Use também ao extrair itens de um anexo/foto de cardápio — uma proposta HITL por item, nunca grave foto crua do cardápio como foto_url."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
@@ -485,7 +491,7 @@ VENDAS_CATALOG: list[dict[str, Any]] = [
     {
         "name": "definir_cliente_pedido",
         "kind": "hitl",
-        "description": "Vincula ou remove cliente de um pedido.",
+        "description": "Vincula ou remove cliente de um pedido (resolva cliente_id antes com listar_clientes(texto) quando o usuário falar o nome).",
         "parameters": {
             "type": "object",
             "properties": {"pedido_id": {"type": "string"}, "cliente_id": {"type": "string"}},
@@ -563,7 +569,10 @@ VENDAS_CATALOG: list[dict[str, Any]] = [
     {
         "name": "mesclar_pedidos",
         "kind": "hitl",
-        "description": "Mescla dois pedidos (origem → destino).",
+        "description": (
+            "Junta/mescla dois pedidos abertos da mesma empresa (pedido_origem entra em pedido_destino), "
+            "espelhando o botão Juntar (F10) da tela Vender."
+        ),
         "parameters": {
             "type": "object",
             "properties": {

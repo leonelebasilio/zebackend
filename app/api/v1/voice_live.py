@@ -340,6 +340,69 @@ async def voice_live_endpoint(websocket: WebSocket) -> None:
                             await _salvar_transcript(
                                 user_ctx.access_token, session_id, "user", str(payload["text"])
                             )
+                        elif ptype == "attachment" and payload.get("path"):
+                            from app.api.v1.attachments import download_attachment_for_tenant
+                            from app.api.v1.knowledge import index_attachment_into_rag
+
+                            att_path = str(payload.get("path") or "")
+                            att_name = str(payload.get("filename") or "anexo")
+                            att_mime = str(payload.get("mime") or "").lower()
+                            att_prompt = str(payload.get("prompt") or "").strip()
+                            save_rag = bool(payload.get("save_to_rag"))
+                            await websocket.send_json(
+                                {
+                                    "type": "tool_status",
+                                    "agent": domain,
+                                    "message": f"Lendo anexo {att_name}…",
+                                }
+                            )
+                            try:
+                                content_bytes, detected_mime = await download_attachment_for_tenant(
+                                    str(user_ctx.tenant_id or ""), att_path
+                                )
+                                final_mime = att_mime or detected_mime
+                                rag_note = ""
+                                if save_rag:
+                                    rag_res = await index_attachment_into_rag(
+                                        access_token=user_ctx.access_token,
+                                        tenant_id=str(user_ctx.tenant_id or ""),
+                                        path=att_path,
+                                        title=att_name,
+                                        domain=domain,
+                                        filename=att_name,
+                                        mime=final_mime,
+                                    )
+                                    rag_note = f" (Também indexado na base de conhecimento com {rag_res.get('chunks', 0)} trecho(s).)"
+                                parts: list[Any] = []
+                                if final_mime.startswith("image/") or final_mime == "application/pdf":
+                                    parts.append(types.Part.from_bytes(data=content_bytes, mime_type=final_mime))
+                                else:
+                                    try:
+                                        txt = content_bytes.decode("utf-8")[:12_000]
+                                    except UnicodeDecodeError:
+                                        txt = content_bytes.decode("latin-1", errors="ignore")[:12_000]
+                                    parts.append(types.Part.from_text(text=f"Conteúdo de {att_name}:\n{txt}"))
+                                instr = (
+                                    att_prompt
+                                    or f"Recebi o anexo «{att_name}». Analise o conteúdo e diga em voz curta como ajudar (ex.: propor cadastro de itens via salvar_item_catalogo se for cardápio)."
+                                ) + rag_note
+                                parts.append(types.Part.from_text(text=instr))
+                                live_queue.send_content(types.Content(role="user", parts=parts))
+                                await _salvar_transcript(
+                                    user_ctx.access_token,
+                                    session_id,
+                                    "user",
+                                    f"[Anexo na chamada: {att_name}] {att_prompt}".strip(),
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning("anexo live falhou: %s", exc)
+                                await websocket.send_json(
+                                    {
+                                        "type": "error",
+                                        "code": "attachment_error",
+                                        "message": "Não consegui ler o anexo na chamada.",
+                                    }
+                                )
                     await flush_pending()
             except WebSocketDisconnect:
                 pass

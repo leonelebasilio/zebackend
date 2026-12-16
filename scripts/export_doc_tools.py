@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.agents.domains.financeiro.catalog import FINANCEIRO_CATALOG  # noqa: E402
 from app.agents.domains.vendas.catalog import VENDAS_CATALOG  # noqa: E402
+from app.agents.ze_orchestrator.live_agent import LIVE_FINANCEIRO_TOOLS, LIVE_VENDAS_TOOLS  # noqa: E402
 
 
 def flat_props(params: dict | None) -> list[dict]:
@@ -46,34 +47,8 @@ for t in FINANCEIRO_CATALOG:
         }
     )
 
-LIVE_VENDAS = [
-    "listar_pedidos",
-    "obter_pedido",
-    "listar_comandas",
-    "listar_mesas",
-    "buscar_catalogo",
-    "listar_mais_vendidos",
-    "listar_clientes",
-    "obter_cliente",
-    "abrir_pedido",
-    "adicionar_item_pedido",
-    "aplicar_desconto",
-    "registrar_pagamento",
-    "enviar_itens_preparo",
-    "concluir_pedido",
-    "cancelar_pedido",
-    "transferir_pedido",
-    "mesclar_pedidos",
-    "obter_caixa",
-    "listar_caixas",
-]
-LIVE_FIN = [
-    "painel_financeiro",
-    "fluxo_caixa",
-    "listar_titulos",
-    "obter_titulo",
-    "listar_contas",
-]
+LIVE_VENDAS = [t["name"] for t in VENDAS_CATALOG if t["name"] in LIVE_VENDAS_TOOLS]
+LIVE_FIN = sorted(LIVE_FINANCEIRO_TOOLS)
 
 header = """/** Catálogo espelhado de vendas/financeiro catalog.py — tool name = RPC. */
 
