@@ -214,6 +214,9 @@ class LivePendingBus:
     """Fila in-process para o WebSocket emitir approval_required / tool_status."""
 
     events: list[dict[str, Any]] = field(default_factory=list)
+    hitl_batches: dict[str, str] = field(default_factory=dict)
+    hitl_batch_at: dict[str, float] = field(default_factory=dict)
+    hitl_counts: dict[str, int] = field(default_factory=dict)
 
     def push(self, event: dict[str, Any]) -> None:
         self.events.append(event)
@@ -222,6 +225,20 @@ class LivePendingBus:
         out = list(self.events)
         self.events.clear()
         return out
+
+    def batch_id_for(self, tool_name: str, *, window_sec: float = 45.0) -> str:
+        """Reutiliza batch_id da mesma tool dentro de uma janela (mesmo turno Live)."""
+        import time
+        from uuid import uuid4
+
+        now = time.monotonic()
+        prev = self.hitl_batch_at.get(tool_name)
+        if tool_name not in self.hitl_batches or prev is None or (now - prev) > window_sec:
+            self.hitl_batches[tool_name] = str(uuid4())
+            self.hitl_counts[tool_name] = 0
+        self.hitl_batch_at[tool_name] = now
+        self.hitl_counts[tool_name] = self.hitl_counts.get(tool_name, 0) + 1
+        return self.hitl_batches[tool_name]
 
 
 def _json_schema_to_gemini(parameters: dict[str, Any] | None) -> types.Schema | None:
@@ -363,6 +380,12 @@ class CatalogRpcTool(BaseTool):
             call_args["empresa_ids"] = []
             call_args.pop("empresa_id", None)
 
+        batch_id: str | None = None
+        from app.agents.callbacks.security import hitl_tool_names
+
+        if self.name in hitl_tool_names() and self._pending_bus is not None:
+            batch_id = self._pending_bus.batch_id_for(self.name)
+
         try:
             if self._domain == "financeiro":
                 result = await run_financeiro_tool(
@@ -373,6 +396,7 @@ class CatalogRpcTool(BaseTool):
                     tenant_id=tenant_id,
                     user_id=user_id,
                     session_id=str(session_id) if session_id else None,
+                    batch_id=batch_id,
                 )
             else:
                 result = await run_vendas_tool(
@@ -383,6 +407,7 @@ class CatalogRpcTool(BaseTool):
                     user_id=user_id,
                     empresa_ids=empresa_ids,
                     session_id=str(session_id) if session_id else None,
+                    batch_id=batch_id,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.exception("live tool %s exception", self.name)
@@ -411,12 +436,16 @@ class CatalogRpcTool(BaseTool):
                 or result.message
                 or self.name
             )
+            action_batch = action.get("batch_id") or batch_id
             if self._pending_bus is not None and channel == "voice_live":
                 self._pending_bus.push(
                     {
                         "type": "approval_required",
                         "action_id": action_id,
                         "summary": summary,
+                        "batch_id": action_batch,
+                        "tool_name": self.name,
+                        "pending_action": action,
                     }
                 )
                 self._pending_bus.push(

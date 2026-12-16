@@ -31,6 +31,7 @@ async def create_pending_action(
     action_summary: str,
     payload_json: dict[str, Any],
     session_id: str | None = None,
+    batch_id: str | None = None,
 ) -> dict[str, Any]:
     """Registra mutação crítica para a Central de Aprovações (não executa a RPC)."""
     _ = (tenant_id, user_id)
@@ -43,9 +44,14 @@ async def create_pending_action(
             "p_summary": action_summary,
             "p_payload": payload_json,
             "p_session_id": session_id,
+            "p_batch_id": batch_id,
         },
     )
     if isinstance(result, dict):
+        if batch_id and not result.get("batch_id"):
+            result["batch_id"] = batch_id
+        if "payload_json" not in result:
+            result["payload_json"] = payload_json
         return result
     return {
         "pending_action_id": result,
@@ -53,6 +59,8 @@ async def create_pending_action(
         "status": "pending",
         "tool_name": tool_name,
         "action_summary": action_summary,
+        "batch_id": batch_id,
+        "payload_json": payload_json,
         "requires_approval": True,
     }
 
