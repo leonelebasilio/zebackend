@@ -10,6 +10,55 @@ from app.core.supabase_client import SupabaseUserClient
 FINANCEIRO_TOOL_DEFS = tool_defs()
 
 
+def _is_uuidish(value: Any) -> bool:
+    s = str(value or "").strip()
+    if len(s) != 36 or s.count("-") != 4:
+        return False
+    hexpart = s.replace("-", "")
+    return len(hexpart) == 32 and all(c in "0123456789abcdefABCDEF" for c in hexpart)
+
+
+def _human(value: Any) -> str | None:
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s or _is_uuidish(s):
+        return None
+    return s
+
+
+def _summary_financeiro(tool_name: str, args: dict[str, Any]) -> str:
+    nome = _human(args.get("nome") or args.get("descricao") or args.get("titulo"))
+    valor = args.get("valor")
+    money = None
+    try:
+        if valor is not None:
+            n = float(valor)
+            money = f"R$ {n:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    except (TypeError, ValueError):
+        money = None
+
+    labels = {
+        "salvar_lancamento": "Salvar lançamento financeiro",
+        "excluir_lancamento": "Excluir lançamento financeiro",
+        "salvar_conta_financeira": "Salvar conta financeira",
+        "excluir_conta_financeira": "Excluir conta financeira",
+        "salvar_categoria_financeira": "Salvar categoria financeira",
+        "excluir_categoria_financeira": "Excluir categoria financeira",
+    }
+    base = labels.get(tool_name)
+    if not base:
+        base = tool_name.replace("_", " ").strip()
+        base = base[:1].upper() + base[1:] if base else "Ação financeira"
+
+    partes = [base]
+    if nome:
+        partes.append(nome)
+    if money:
+        partes.append(f"({money})")
+    return " ".join(partes)
+
+
 async def run_financeiro_tool(
     *,
     tool_name: str,
@@ -19,6 +68,7 @@ async def run_financeiro_tool(
     tenant_id: str | None = None,
     user_id: str | None = None,
     session_id: str | None = None,
+    batch_id: str | None = None,
 ) -> ToolResult:
     client = SupabaseUserClient(access_token)
     meta = by_name(tool_name)
@@ -33,7 +83,7 @@ async def run_financeiro_tool(
     payload = build_payload(tool_name, args)
 
     if meta["kind"] == "hitl" or tool_name in hitl_tool_names():
-        summary = f"Financeiro: {tool_name}"
+        summary = _summary_financeiro(tool_name, args)
         pending = await create_pending_action(
             tenant_id=tenant_id or "",
             user_id=user_id or "",
@@ -43,6 +93,7 @@ async def run_financeiro_tool(
             action_summary=summary,
             payload_json=payload,
             session_id=session_id,
+            batch_id=batch_id,
         )
         return ToolResult(ok=True, pending_action=pending, message=f"Ação pendente de aprovação: {summary}")
 

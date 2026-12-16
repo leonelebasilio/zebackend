@@ -903,8 +903,24 @@ async def stream_chat_turn(
     pending_cards: list[dict[str, Any]] = []
     tool_outputs: list[dict[str, Any]] = []
     wrote_ok = False
+    hitl_batches: dict[str, str] = {}
 
-    async def _exec_one(call: dict) -> AsyncIterator[dict[str, Any]]:
+    def _batch_id_for(tool_name: str, calls: list[dict]) -> str | None:
+        """Mesma tool HITL ≥2 vezes no lote → um batch_id compartilhado."""
+        from app.agents.callbacks.security import hitl_tool_names
+
+        if tool_name not in hitl_tool_names():
+            return None
+        count = sum(1 for c in calls if c.get("name") == tool_name)
+        if count < 2:
+            return None
+        if tool_name not in hitl_batches:
+            hitl_batches[tool_name] = str(uuid4())
+        return hitl_batches[tool_name]
+
+    async def _exec_one(
+        call: dict, *, sibling_calls: list[dict] | None = None
+    ) -> AsyncIterator[dict[str, Any]]:
         nonlocal wrote_ok
         name = call.get("name")
         args = dict(call.get("args") or {})
@@ -922,6 +938,8 @@ async def stream_chat_turn(
             args["empresa_ids"] = []
             args.pop("empresa_id", None)
 
+        batch_id = _batch_id_for(name, sibling_calls or [call])
+
         yield {"event": "status", "data": {"text": f"Consultando {name}…"}}
 
         try:
@@ -934,6 +952,7 @@ async def stream_chat_turn(
                     tenant_id=tenant_id,
                     user_id=user_id,
                     session_id=sid,
+                    batch_id=batch_id,
                 )
             else:
                 result = await run_vendas_tool(
@@ -944,6 +963,7 @@ async def stream_chat_turn(
                     user_id=user_id,
                     empresa_ids=empresa_ids,
                     session_id=sid,
+                    batch_id=batch_id,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.exception("tool %s falhou", name)
@@ -982,7 +1002,7 @@ async def stream_chat_turn(
         }
 
     for call in fn_calls:
-        async for ev in _exec_one(call):
+        async for ev in _exec_one(call, sibling_calls=fn_calls):
             yield ev
 
     # 2ª rodada: após leituras / “sim”, executar mutações de verdade
@@ -1027,8 +1047,9 @@ async def stream_chat_turn(
             if c.get("name") in write_tool_names or c.get("name") not in already
         ]
         writes = [c for c in new_calls if c.get("name") in write_tool_names]
-        for call in writes or new_calls:
-            async for ev in _exec_one(call):
+        batch_calls = writes or new_calls
+        for call in batch_calls:
+            async for ev in _exec_one(call, sibling_calls=batch_calls):
                 yield ev
 
     if need_followup:
