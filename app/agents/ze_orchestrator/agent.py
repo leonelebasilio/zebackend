@@ -219,11 +219,23 @@ def _extract_catalog_rows(data: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _fold_pt(text: str) -> str:
+    """Normaliza texto para comparação (minúsculas, sem acento)."""
+    table = str.maketrans(
+        "áàâãäéèêëíìîïóòôõöúùûüçñÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑ",
+        "aaaaaeeeeiiiiooooouuuucnAAAAAEEEEIIIIOOOOOUUUUCN",
+    )
+    return (text or "").translate(table).lower().strip()
+
+
 def _pick_catalog_item_id(rows: list[dict[str, Any]], sku_hint: str | None = None) -> str | None:
     if not rows:
         return None
     if sku_hint:
-        hint = sku_hint.strip().upper()
+        hint_raw = sku_hint.strip()
+        hint = hint_raw.upper()
+        hint_fold = _fold_pt(hint_raw)
+        scored: list[tuple[int, str]] = []
         for row in rows:
             code = str(
                 row.get("codigo_interno")
@@ -233,17 +245,58 @@ def _pick_catalog_item_id(rows: list[dict[str, Any]], sku_hint: str | None = Non
                 or row.get("codigo_barras")
                 or ""
             ).upper()
-            nome = str(row.get("nome") or row.get("nome_exibicao") or "").upper()
-            if hint and (hint == code or hint in code or hint in nome):
-                return _uuidish(str(row.get("id") or ""))
+            nome = str(row.get("nome") or row.get("nome_exibicao") or "")
+            nome_u = nome.upper()
+            nome_fold = _fold_pt(nome)
+            item_id = _uuidish(str(row.get("id") or ""))
+            if not item_id:
+                continue
+            if hint and (hint == code or hint in code):
+                scored.append((100, item_id))
+                continue
+            if hint_fold and hint_fold == nome_fold:
+                scored.append((95, item_id))
+                continue
+            tokens = [t for t in re.split(r"\s+", hint_fold) if len(t) >= 3]
+            if tokens and all(t in nome_fold for t in tokens):
+                extras = [
+                    w
+                    for w in re.split(r"\s+", nome_fold)
+                    if len(w) >= 3 and w not in tokens and w not in {"com", "de", "da", "do", "e"}
+                ]
+                # Prefere o item mais curto/exato (evita "Combo pão de queijo + suco"
+                # quando o pedido foi só "pão de queijo").
+                score = 85 - min(40, len(extras) * 12) - min(10, max(0, len(nome_fold) - len(hint_fold)) // 4)
+                scored.append((score, item_id))
+                continue
+            if hint_fold and hint_fold in nome_fold:
+                scored.append((55, item_id))
+                continue
+            if hint and hint in nome_u:
+                scored.append((50, item_id))
+                continue
+        if scored:
+            scored.sort(key=lambda x: x[0], reverse=True)
+            return scored[0][1]
     return _uuidish(str(rows[0].get("id") or ""))
 
 
 def _line_items_from_text(*texts: str) -> list[tuple[str, float]]:
-    """Extrai um ou mais (SKU, qtd) de frases como '1xPAD-0002 e 2 x PAD-0036'."""
+    """Extrai (SKU ou nome de produto, qtd) de frases do PDV/agente."""
     blob = "\n".join(t for t in texts if t)
     items: list[tuple[str, float]] = []
     seen: set[str] = set()
+
+    def _add(key: str, qty: float) -> None:
+        clean = re.sub(r"\s+", " ", (key or "").strip())
+        if not clean:
+            return
+        mark = clean.upper()
+        if mark in seen:
+            return
+        seen.add(mark)
+        items.append((clean, max(qty, 0.001)))
+
     for mq in re.finditer(
         r"(\d+(?:[.,]\d+)?)\s*x\s*(?:item\s+)?([A-Za-z]{2,}-\d{3,})",
         blob,
@@ -253,16 +306,46 @@ def _line_items_from_text(*texts: str) -> list[tuple[str, float]]:
             qty = float(mq.group(1).replace(",", "."))
         except ValueError:
             qty = 1.0
-        sku = mq.group(2).upper()
-        if sku not in seen:
-            items.append((sku, max(qty, 0.001)))
-            seen.add(sku)
+        _add(mq.group(2).upper(), qty)
     for m in re.finditer(r"(?<![A-Za-z0-9])([A-Za-z]{2,}-\d{3,})\b", blob, re.I):
-        sku = m.group(1).upper()
-        if sku in seen:
-            continue
-        items.append((sku, 1.0))
-        seen.add(sku)
+        _add(m.group(1).upper(), 1.0)
+
+    # Nomes naturais:
+    # - "inserir um café expresso"
+    # - "adiciona 2 pães de queijo"
+    # - "inserir na comanda 14 um cafe expresso"
+    # - "abre a comanda 16 e coloca um pão de queijo"
+    if not items:
+        verb = r"(?:adicion\w*|inclu\w*|coloc\w*|inser\w*|lan[cç]a\w*|anot\w*)"
+        qty_art = (
+            r"(?:(?P<qty>\d+(?:[.,]\d+)?)\s*(?:x|un(?:idade)?s?)?\s+)?"
+            r"(?:(?:um|uma|uns|umas|o|a|os|as)\s+)?"
+        )
+        nome_pat = r"(?P<nome>[a-zA-ZÀ-ÿ0-9][a-zA-ZÀ-ÿ0-9\s\-']{1,60}?)"
+        stop = r"(?=\s*(?:$|[.!?]| e (?:abr|adicion|inclu|coloc|inser)|[,;]| com | no pix| no cart))"
+        patterns = [
+            # verbo (+ na comanda/mesa N) + artigo/qtd + nome
+            rf"\b{verb}\s+(?:(?:na|no|em)\s+(?:comanda|mesa)\s*\d+\s+)?{qty_art}{nome_pat}{stop}",
+            # "abrir ... e <verbo> ..."
+            rf"\b(?:abr\w*|abre|abrir)\b.{{0,80}}?\b{verb}\s+{qty_art}{nome_pat}{stop}",
+        ]
+        for pat in patterns:
+            for m in re.finditer(pat, blob, re.I | re.S):
+                nome = (m.group("nome") or "").strip(" .,!;:")
+                if re.search(r"\b(comanda|mesa|pedido|cliente)\b", nome, re.I):
+                    continue
+                if len(nome) < 3:
+                    continue
+                qty_raw = m.groupdict().get("qty")
+                try:
+                    qty = float(str(qty_raw).replace(",", ".")) if qty_raw else 1.0
+                except ValueError:
+                    qty = 1.0
+                _add(nome, qty)
+                if items:
+                    break
+            if items:
+                break
     return items
 
 
@@ -271,6 +354,15 @@ def _sku_and_qty_from_text(*texts: str) -> tuple[str | None, float]:
     if not items:
         return None, 1.0
     return items[0][0], items[0][1]
+
+
+def _catalog_rows_from_outputs(tool_outputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for t in tool_outputs:
+        if t.get("tool") not in {"buscar_catalogo", "listar_catalogo"} or not t.get("ok"):
+            continue
+        rows.extend(_extract_catalog_rows(t.get("data")))
+    return rows
 
 
 def _wants_add_item(message: str, history: list[dict[str, str]]) -> bool:
@@ -362,7 +454,8 @@ def _truthful_fallback(
     ):
         parts.append(
             "O pedido até foi aberto, mas o item ainda não entrou. "
-            "Pode tentar de novo dizendo o código do produto (ex.: PAD-0002)?"
+            "Pode tentar de novo com o nome do produto (ex.: café expresso) "
+            "ou o código interno (ex.: PAD-0017)?"
         )
     if not parts:
         return (
@@ -819,8 +912,15 @@ async def stream_chat_turn(
             yield {"event": "error", "data": {"message": f"Tool não permitida para o papel: {name}"}}
             return
         args.setdefault("conta_id", tenant_id)
-        if not args.get("empresa_ids"):
-            args["empresa_ids"] = empresa_ids
+        # Escopo confiável do request — ignora empresa_ids inventados pelo modelo
+        # (slug/CNPJ textual quebra UUID nas RPCs).
+        if empresa_ids:
+            args["empresa_ids"] = list(empresa_ids)
+            if args.get("empresa_id") not in empresa_ids:
+                args["empresa_id"] = empresa_ids[0]
+        else:
+            args["empresa_ids"] = []
+            args.pop("empresa_id", None)
 
         yield {"event": "status", "data": {"text": f"Consultando {name}…"}}
 
@@ -1025,16 +1125,21 @@ async def stream_chat_turn(
         if not line_items:
             return
 
-        added_skus = {
-            (t.get("meta") or {}).get("sku")
-            for t in tool_outputs
-            if t["tool"] == "adicionar_item_pedido" and t.get("ok")
-        }
+        added_ok = [
+            t for t in tool_outputs if t["tool"] == "adicionar_item_pedido" and t.get("ok")
+        ]
+        added_skus = {(t.get("meta") or {}).get("sku") for t in added_ok if (t.get("meta") or {}).get("sku")}
         pending_items = [(sku, qty) for sku, qty in line_items if sku not in added_skus]
-        if not pending_items and any(
-            t["tool"] == "adicionar_item_pedido" and t.get("ok") for t in tool_outputs
-        ):
+        if not pending_items and added_ok:
             return
+        # Se o modelo já adicionou item(ns) neste turno e o pedido do usuário
+        # só citava nome(s) — não SKU PAD-… — não recupera de novo (evita duplicar).
+        if added_ok and pending_items:
+            only_names = all(not re.fullmatch(r"[A-Za-z]{2,}-\d{3,}", sku, re.I) for sku, _ in pending_items)
+            if only_names and len(added_ok) >= len(pending_items):
+                return
+            if only_names and len(line_items) == 1:
+                return
 
         comanda_num = _comanda_num_from_context()
         pedido_id = _pedido_id_from_outputs(comanda_num)
@@ -1119,16 +1224,9 @@ async def stream_chat_turn(
             )
             return
 
-        # Resolver e incluir cada SKU
+        # Resolver e incluir cada SKU / nome de produto
         for sku_hint, qty in pending_items:
-            item_id = None
-            for t in tool_outputs:
-                if t["tool"] == "buscar_catalogo" and t.get("ok"):
-                    item_id = _pick_catalog_item_id(
-                        _extract_catalog_rows(t.get("data")), sku_hint
-                    )
-                    if item_id:
-                        break
+            item_id = _pick_catalog_item_id(_catalog_rows_from_outputs(tool_outputs), sku_hint)
             if not item_id and empresa_ids and "buscar_catalogo" in allowed_names:
                 yield {"event": "status", "data": {"text": f"Buscando {sku_hint} no catálogo…"}}
                 async for ev in _exec_one(
@@ -1138,13 +1236,7 @@ async def stream_chat_turn(
                     }
                 ):
                     yield ev
-                for t in reversed(tool_outputs):
-                    if t["tool"] == "buscar_catalogo" and t.get("ok"):
-                        item_id = _pick_catalog_item_id(
-                            _extract_catalog_rows(t.get("data")), sku_hint
-                        )
-                        if item_id:
-                            break
+                item_id = _pick_catalog_item_id(_catalog_rows_from_outputs(tool_outputs), sku_hint)
             if not item_id:
                 tool_outputs.append(
                     {
@@ -1173,7 +1265,7 @@ async def stream_chat_turn(
                 }
             ):
                 yield ev
-            # marca SKU no último output de add
+            # marca SKU/nome no último output de add
             for t in tool_outputs[before:]:
                 if t["tool"] == "adicionar_item_pedido":
                     t["meta"] = {**(t.get("meta") or {}), "sku": sku_hint, "quantidade": qty}
@@ -1190,18 +1282,23 @@ async def stream_chat_turn(
             yield {"event": "status", "data": {"text": "Adicionando item ao pedido…"}}
             ped_out = next(t for t in tool_outputs if t["tool"] == "abrir_pedido" and t.get("ok"))
             cat_bits = [
-                t for t in tool_outputs if t["tool"] == "buscar_catalogo" and t.get("ok")
+                t
+                for t in tool_outputs
+                if t["tool"] in {"buscar_catalogo", "listar_catalogo"} and t.get("ok")
             ]
             round3 = (
                 "O pedido já foi aberto. Chame APENAS adicionar_item_pedido "
-                "com pedido_id e item_id (catálogo) corretos.\n"
+                "com pedido_id e item_id (catálogo) corretos. "
+                "Se ainda não tiver o item_id, chame buscar_catalogo com o nome do produto "
+                "(ex.: café expresso) e em seguida adicionar_item_pedido.\n"
                 f"abrir_pedido → {json.dumps(_compact_tool_payload('abrir_pedido', ped_out.get('data')), ensure_ascii=False, default=str)}\n"
             )
             if cat_bits:
+                last_cat = cat_bits[-1]
                 round3 += (
-                    "buscar_catalogo → "
+                    f"{last_cat['tool']} → "
                     + json.dumps(
-                        _compact_tool_payload("buscar_catalogo", cat_bits[-1].get("data")),
+                        _compact_tool_payload(last_cat["tool"], last_cat.get("data")),
                         ensure_ascii=False,
                         default=str,
                     )

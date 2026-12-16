@@ -353,10 +353,15 @@ class CatalogRpcTool(BaseTool):
 
         call_args = dict(args or {})
         call_args.setdefault("conta_id", tenant_id)
-        if not call_args.get("empresa_ids"):
-            call_args["empresa_ids"] = empresa_ids
-        if not call_args.get("empresa_id") and len(empresa_ids) == 1:
-            call_args["empresa_id"] = empresa_ids[0]
+        # Escopo confiável do JWT/sessão — nunca aceite empresa inventada pelo modelo
+        # (ex.: slug "Padaria_CNPJ_…"), senão a RPC quebra com uuid inválido.
+        if empresa_ids:
+            call_args["empresa_ids"] = list(empresa_ids)
+            if call_args.get("empresa_id") not in empresa_ids:
+                call_args["empresa_id"] = empresa_ids[0]
+        else:
+            call_args["empresa_ids"] = []
+            call_args.pop("empresa_id", None)
 
         try:
             if self._domain == "financeiro":
